@@ -7,3 +7,4 @@
 /.config/systemd/user/default.target.wants/*
 /.vscode
 /.vscode/*
+/.config/yazi/plugins
