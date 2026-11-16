@@ -9,3 +9,4 @@
 /.vscode/*
 /.config/yazi/plugins
 /.config/btop/btop.conf
+/.config/herdr/.config.toml.gpui-lock

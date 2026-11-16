@@ -22,7 +22,7 @@ fi
 # ==========================================
 
 # Generally should never change. This is hardcoded in my bashrc and zshrc
-SESSION_NAME="My"
+SESSION_NAME="default"
 # Active (focused) workspace
 WORKSPACE_NAME="Custom"
 # Keep the tab this script is run from

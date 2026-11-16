@@ -16,6 +16,11 @@ toast.delivery = "herdr"
 toast.herdr.position = "top-right"
 sound.enabled = false
 
+[ui.sidebar]
+
+[ui.sidebar.agents]
+rows = [["state_icon", "machine", "workspace", "tab"], ["agent"], ["state_text"]]
+
 [theme]
 name = "catppuccin"
 auto_switch = false

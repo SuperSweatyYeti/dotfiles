@@ -531,11 +531,8 @@ elif command -v vim &>/dev/null; then
 fi
 
 # IF herdr is installed
-# Change default session name when using herdr
-# IF herdr is installed
+# Uses the default herdr session (same one the GUI app attaches to)
 if command -v herdr &>/dev/null; then
-
-    DEFAULT_HERDR_SESSION_CUSTOM_NAME="My"
 
     herdr() {
         # IF number of arguments greater than 0 and command is "herdr"
@@ -544,22 +541,24 @@ if command -v herdr &>/dev/null; then
             return
         }
         # If already in a herdr session
-        [[ -n "${HERDR_SESSION:-}" ]] && {
-            echo "Already inside Herdr session: ${HERDR_SESSION}"
+        [[ -n "${HERDR_ENV:-}" ]] && {
+            echo "Already inside Herdr session: ${HERDR_SESSION:-default}"
             return
         }
 
-        command herdr session attach "${DEFAULT_HERDR_SESSION_CUSTOM_NAME}"
+        command herdr
     }
 
-    herdr-kill() {
-        command herdr session stop "${DEFAULT_HERDR_SESSION_CUSTOM_NAME}"
-        command herdr session delete "${DEFAULT_HERDR_SESSION_CUSTOM_NAME}"
-    }
-
+    # Stop the default session (layout is kept and restored on next start)
     herdr-stop() {
-        command herdr server stop
-        command herdr session stop "${DEFAULT_HERDR_SESSION_CUSTOM_NAME}"
+        command herdr session stop default
+    }
+
+    # Stop the default session and clear ALL workspaces/tabs/panes
+    # Removes only the saved layout + pane history. config.toml, plugins, GUI config stay
+    herdr-reset() {
+        command herdr session stop default
+        rm -f ~/.config/herdr/session.json ~/.config/herdr/session-history.json
     }
 
 fi
