@@ -35,6 +35,10 @@ if [[ ! "$PATH" =~ "$BASH_SCRIPTS_PATH" ]]; then
 fi
 export PATH
 
+# Stop here for non-interactive shells (ssh 'cmd', scp, rsync, cron).
+# Everything above (PATH) still applies; prompt, aliases, completions don't.
+[[ $- != *i* ]] && return
+
 # Load user bash completion files
 bash_completion_dir="$HOME/.local/share/bash-completion/completions"
 
