@@ -101,7 +101,7 @@ fi
 
 # alias for running Hermes on the Hermes VM (sessions resumable from the phone app)
 if command -v hermes &>/dev/null; then
-    alias hermes-vm='ssh -t duster@192.168.23.100 hermes'
+    alias hermes-remote='ssh -t duster@192.168.23.100 hermes'
 fi
 
 # Uncomment the following line if you don't like systemctl's auto-paging feature:
