@@ -1,7 +1,15 @@
 {
-  "theme": "auto",
-  "autoUpdatesChannel": "stable",
   "permissions": {
-    "ask": ["Edit", "Write"]
+    "ask": [
+      "Edit",
+      "Write"
+    ]
+  },
+  "autoUpdatesChannel": "stable",
+  "theme": "auto",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "medium"
+    }
   }
 }
