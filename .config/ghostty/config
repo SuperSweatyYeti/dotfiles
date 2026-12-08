@@ -58,7 +58,7 @@ font-size = 15
 
 ## Cursor
 ### Stop shell integration from overriding cursor
-shell-integration-features = no-cursor
+shell-integration-features = no-cursor,ssh-terminfo,ssh-env
 cursor-opacity = 0.9
 cursor-style = block
 cursor-style-blink = true

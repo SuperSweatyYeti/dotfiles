@@ -231,8 +231,8 @@
     // highlighted_item_style: (fg: "#f38ba8", bg: "#45475a", modifiers: "Bold"),
     // highlighted_item_style: (fg: "#f38ba8", modifiers: "Bold | Underlined"),
     // current_item_style: (fg: "#1e1e2e", bg: "#89b4fa", modifiers: "Bold"),
-    highlighted_item_style: (fg: "#303040", bg: "#f38ba8", modifiers: "Bold | Italic | Reversed"),
-    current_item_style: (fg: "#1e1e2e", bg: "#89b4fa", modifiers: "Bold"),
+    highlighted_item_style: (fg: "#a6e3a1", bg: "#45475a", modifiers: "Bold | Italic"),
+    current_item_style: (modifiers: "Reversed"),
     borders_style: (fg: "#89b4fa", modifiers: "Bold"),
     highlight_border_style: (fg: "#f38ba8"),
     song_table_format: [
