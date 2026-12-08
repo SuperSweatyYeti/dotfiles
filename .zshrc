@@ -36,31 +36,55 @@ if command -v rmpc &>/dev/null; then
     alias rmpc-noart="rmpc -c '$HOME/.config/rmpc/config-noart.ron'"
 fi
 
-# alias for volume ( change default audio device volume )
+# Default output volume (PipeWire/WirePlumber).
 if command -v wpctl &>/dev/null; then
-    alias vol-up="wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"
-    alias vol-down="wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
-    # Set Volume from 0.0 - 1.0
+    vol-change() {
+        local step='' direction=''
+        local usage='Usage: vol-change --step <1-100> (--up | --down)'
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -h|--help)
+                    printf '%s\n' "$usage" 'Change the default output volume by whole percentage points.' 'Example: vol-change --step 5 --down'
+                    return 0 ;;
+                --step)
+                    if [ -n "$step" ] || ! [[ "${2-}" =~ ^([1-9][0-9]?|100)$ ]]; then
+                        printf '%s\n' "$usage" >&2; return 1
+                    fi
+                    step=$2; shift ;;
+                --up|--down)
+                    if [ -n "$direction" ]; then
+                        printf '%s\n' "$usage" >&2; return 1
+                    fi
+                    case "$1" in --up) direction=+ ;; --down) direction=- ;; esac ;;
+                *) printf '%s\n' "$usage" >&2; return 1 ;;
+            esac
+            shift
+        done
+        if [ -z "$step" ] || [ -z "$direction" ]; then
+            printf '%s\n' "$usage" >&2; return 1
+        fi
+        wpctl set-volume @DEFAULT_AUDIO_SINK@ "${step}%${direction}"
+    }
+
     vol-set() {
-        if [ -z "$1" ]; then
-            echo "Usage: wpctl-vol-set <0-100>"
+        case "${1-}" in
+            -h|--help) printf '%s\n' 'Usage: vol-set <0-100>' 'Set the default output volume to a percentage. Example: vol-set 40'; return 0 ;;
+        esac
+        if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^(0*[0-9]{1,2}|0*100)$ ]]; then
+            printf '%s\n' 'Usage: vol-set <0-100> (whole percentage)' >&2
             return 1
         fi
-
-        if [ "$1" -lt 0 ] || [ "$1" -gt 100 ]; then
-            echo "Error: value must be between 0 and 100"
-            return 1
-        fi
-
-        vol=$(awk "BEGIN { printf \"%.2f\", $1 / 100 }")
-        wpctl set-volume @DEFAULT_AUDIO_SINK@ "$vol"
+        wpctl set-volume @DEFAULT_AUDIO_SINK@ "${1}%"
     }
 fi
 
-# alias for volume control TUI
+# Terminal volume mixer, starting on Output Devices.
 if command -v wiremix &>/dev/null; then
     vol-control() {
-        wiremix
+        case "${1-}" in
+            -h|--help) printf '%s\n' 'Usage: vol-control [wiremix options]' 'Open Wiremix on the Output Devices tab. See wiremix --help for more options.'; return 0 ;;
+        esac
+        wiremix --tab output "$@"
     }
 fi
 
