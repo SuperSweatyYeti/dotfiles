@@ -1,67 +1,50 @@
 #!/usr/bin/env bash
-
-if ! systemctl --user is-active --quiet ydotool.service; then
-    echo "ydotool.service is not running"
-    echo "Make sure ydotool is installed and start with 'systemctl --user start ydotool.service'" >&2
-    echo "Attempting to Start Service..."
-    systemctl --user start ydotool.service
-    echo
-fi
-
-if ! systemctl --user is-active --quiet ydotool.service; then
-    echo
-    echo "Could not start ydotool user service..."
-    echo "ydotool.service is not running" >&2
-    echo "Make sure ydotool is installed and start with 'systemctl --user start ydotool.service'" >&2
-fi
-
+usage() {
+    printf 'Usage: %s [--hours N] [--minutes N] [--seconds N]\n' "${0##*/}"
+    printf 'Combine any of the options. With none, run indefinitely.\n'
+}
 DURATION_SECONDS=0
-
-while [[ $# -gt 0 ]]; do
+while (( $# > 0 )); do
     case "$1" in
-        --seconds)
-            if [[ -z "${2:-}" || ! "$2" =~ ^[1-9][0-9]*$ ]]; then
-                echo "Error: --seconds requires a positive integer" >&2
-                exit 1
-            fi
-            DURATION_SECONDS="$2"
-            shift 2
-            ;;
-        *)
-            echo "Usage: $0 [--seconds N]" >&2
-            exit 1
-            ;;
+        -h|--help) usage; exit 0 ;;
+        --hours)   multiplier=3600 ;;
+        --minutes) multiplier=60 ;;
+        --seconds) multiplier=1 ;;
+        *) printf 'Error: unknown option: %s\n' "$1" >&2; usage >&2; exit 1 ;;
     esac
+    if [[ ! ${2:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+        printf 'Error: %s requires a positive integer (up to 9 digits)\n' "$1" >&2
+        exit 1
+    fi
+    DURATION_SECONDS=$((DURATION_SECONDS + $2 * multiplier))
+    shift 2
 done
-
-if (( DURATION_SECONDS > 0 )); then
-    HOURS=$((DURATION_SECONDS / 3600))
-    MINUTES=$(( (DURATION_SECONDS % 3600) / 60 ))
-    REMAINING_SECONDS=$((DURATION_SECONDS % 60))
-    DURATION="${HOURS}H ${MINUTES}m ${REMAINING_SECONDS}s"
-else
-    DURATION="indefinitely"
+if ! systemctl --user is-active --quiet ydotool.service; then
+    echo 'ydotool.service is not running. Attempting to start it...' >&2
+    if ! systemctl --user start ydotool.service ||
+       ! systemctl --user is-active --quiet ydotool.service; then
+        echo "Could not start ydotool.service. Check 'systemctl --user status ydotool.service'." >&2
+        exit 1
+    fi
 fi
-
-ELAPSED=0
+format_duration() {
+    local total=$1
+    printf '%dh %dm %ds' "$((total / 3600))" "$((total % 3600 / 60))" "$((total % 60))"
+}
+if (( DURATION_SECONDS > 0 )); then
+    DURATION=$(format_duration "$DURATION_SECONDS")
+else
+    DURATION=indefinitely
+fi
 START_TIME=$SECONDS
-
 while true; do
-    ydotool mousemove -- 2 0
+    ydotool mousemove -- 2 0 || exit 1
     sleep 1
-    ydotool mousemove -- -2 0
-    sleep 1
-
+    ydotool mousemove -- -2 0 || exit 1
     ELAPSED=$((SECONDS - START_TIME))
-
-    ELAPSED_HOURS=$((ELAPSED / 3600))
-    ELAPSED_MINUTES=$(((ELAPSED % 3600) / 60))
-    ELAPSED_SECONDS=$((ELAPSED % 60))
-
-    echo "Jiggling mouse... ${ELAPSED_HOURS}H ${ELAPSED_MINUTES}m ${ELAPSED_SECONDS}s elapsed. Will run for $DURATION"
-
+    printf 'Jiggling mouse... %s elapsed. Will run for %s\n' "$(format_duration "$ELAPSED")" "$DURATION"
     if (( DURATION_SECONDS > 0 && ELAPSED >= DURATION_SECONDS )); then
         break
     fi
+    sleep 1
 done
-
