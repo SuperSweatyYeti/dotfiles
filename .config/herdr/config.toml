@@ -35,8 +35,8 @@ reload_config = ["prefix+shift+r"]
 # focus_pane_up = ["prefix+k", "ctrl+k"]
 
 # Split Panes
-split_vertical = ["prefix+v",'prefix+"']
-split_horizontal = ["prefix+h","prefix+-","prefix+%"]
+split_vertical = ["prefix+V",'prefix+"']
+split_horizontal = ["prefix+H","prefix+-","prefix+%"]
 
 # Activate resize mode
 resize_mode = ["prefix+r"]
