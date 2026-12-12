@@ -888,6 +888,12 @@ fi
 # Uses the default herdr session (same one the GUI app attaches to)
 if command -v herdr &>/dev/null; then
 
+    # vim-herdr-navigation: forward Ctrl+h/j/k/l into SSH panes too, so Neovim on the
+    # remote host gets them (herdr only sees "ssh" as the foreground process, not nvim).
+    # In SSH panes, leave the pane with prefix+h/j/k/l. Also set in
+    # ~/.config/environment.d/herdr-nav.conf for GUI-launched herdr. Needs a herdr server restart.
+    export HERDR_NAV_PASSTHROUGH_RE='^(ssh|mosh-client|et)$'
+
     herdr() {
         # IF number of arguments greater than 0 and command is "herdr"
         [[ $# -gt 0 ]] && {
