@@ -1,0 +1,80 @@
+{
+  "agent_session_naming": false,
+  "appearance_slots_seeded": true,
+  "chrome_theme": "midnight",
+  "client_label": null,
+  "dark_chrome_theme": "catppuccin_mocha",
+  "downloads": {},
+  "font_fallbacks": [],
+  "font_family": "JetBrainsMono Nerd Font",
+  "font_size": 11.0,
+  "font_size_unit": "pt",
+  "generated_titles": false,
+  "hosts": [
+    {
+      "collapsed": false,
+      "endpoint": "unix:///run/user/1000/rex/server.sock",
+      "label": "fedoray"
+    }
+  ],
+  "interface": {
+    "fade_inactive_pane_headers": false,
+    "fade_pane_headers_in_inactive_window": false,
+    "rounded_window_corners": true,
+    "tab_icon_color": "never",
+    "tab_icon_count": 1,
+    "tab_numbers": true,
+    "tabs_fill_available_space": true,
+    "toolbar": "always"
+  },
+  "last_host": "unix:///run/user/1000/rex/server.sock",
+  "match_system_appearance": true,
+  "notice_position": "top_right",
+  "notifications": {
+    "blocked": true,
+    "done": true,
+    "error": true,
+    "program_messages": true,
+    "show_in_tabs": true,
+    "system_notifications": true,
+    "working": false
+  },
+  "pane_density": "comfortable",
+  "pane_header": "auto",
+  "pane_padding": 8.0,
+  "sessions": {
+    "unix:///run/user/1000/rex/server.sock": "session:01a27b07-74c6-75ea-99f6-bd0946f1aed2"
+  },
+  "sidebar_open": true,
+  "sidebar_width": 236.0,
+  "terminal": {
+    "copy_on_selection": false,
+    "cursor_force": false,
+    "cursor_style": "block",
+    "font": {
+      "bold_italic": "both",
+      "line_height": 0,
+      "spacing": 0,
+      "spacing_unit": "px",
+      "style": "regular"
+    },
+    "key_sequence_hints": true,
+    "primary_selection": false,
+    "selection_background": "theme",
+    "selection_foreground": "theme",
+    "selection_rounded": false
+  },
+  "terminal_theme": "follow_chrome",
+  "terminal_theme_chosen": false,
+  "terminal_theme_declared": true,
+  "ui_scale": 1.0,
+  "updates": {
+    "check": true,
+    "install_automatically": false
+  },
+  "vertical_tabs": true,
+  "window_size": [
+    1206.0,
+    714.0
+  ]
+}
