@@ -1,0 +1,6 @@
+{
+  "shortcuts": [
+    {"keys": "ctrl+shift+]", "action": "client.tab.next_global"},
+    {"keys": "ctrl+shift+[", "action": "client.tab.previous_global"}
+  ]
+}

@@ -15,11 +15,22 @@
       "collapsed": false,
       "endpoint": "unix:///run/user/1000/rex/server.sock",
       "label": "fedoray"
+    },
+    {
+      "collapsed": false,
+      "endpoint": "ssh://duster@192.168.23.100",
+      "label": "Hermes Server",
+      "shared": {
+        "from": "unix:///run/user/1000/rex/server.sock",
+        "id": "host:01a27bd7-56f2-74aa-a3e5-c61165a0eee9"
+      },
+      "shell": "bash"
     }
   ],
   "interface": {
     "fade_inactive_pane_headers": false,
     "fade_pane_headers_in_inactive_window": false,
+    "highlight_active_pane": true,
     "rounded_window_corners": true,
     "tab_icon_color": "never",
     "tab_icon_count": 1,
@@ -40,13 +51,14 @@
     "working": false
   },
   "pane_density": "comfortable",
-  "pane_header": "auto",
+  "pane_header": "always",
   "pane_padding": 8.0,
   "sessions": {
-    "unix:///run/user/1000/rex/server.sock": "session:01a27b07-74c6-75ea-99f6-bd0946f1aed2"
+    "ssh://duster@192.168.23.100": "session:01a27bd7-699f-7d5b-a2f7-242c258e2c57",
+    "unix:///run/user/1000/rex/server.sock": "session:01a27bd2-d244-763a-9ee0-402f6cc59324"
   },
   "sidebar_open": true,
-  "sidebar_width": 236.0,
+  "sidebar_width": 228.0,
   "terminal": {
     "copy_on_selection": false,
     "cursor_force": false,
