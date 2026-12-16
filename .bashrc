@@ -439,6 +439,12 @@ if command -v git &>/dev/null; then
     PS1="\n╭╴${COLOR1}\u${RESET}${COLOR4}@${RESET}${COLOR2}\h${RESET} ${COLOR3}\w${RESET} ${COLOR5}\$(git_prompt) \$(git_repo_name)${RESET} \n╰─ \$(python_venv_prompt)\$ "
 fi
 
+# SteamOS: /etc/bash.bashrc adds __holo_prompt_command to PROMPT_COMMAND, which resets PS1
+# to the SteamOS prompt before every prompt. Make it a no-op so the prompt above is kept.
+if [[ -r /etc/os-release ]] && grep -q '^ID=steamos' /etc/os-release; then
+    __holo_prompt_command() { return; }
+fi
+
 # IF lazygit is installed without using brew
 if command -v lazygit &>/dev/null; then
     alias lg='lazygit'
