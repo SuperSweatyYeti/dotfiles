@@ -1157,3 +1157,6 @@ bindkey -M menuselect '^Y' accept-search
 eval "$(zoxide init zsh)"
 
 
+
+# Stop Ctrl+S from freezing the terminal (Rex Rune uses Ctrl+Q to close panes)
+[[ -t 0 ]] && stty -ixon

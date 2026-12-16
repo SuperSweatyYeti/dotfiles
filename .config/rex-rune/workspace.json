@@ -28,6 +28,7 @@
     }
   ],
   "interface": {
+    "close_confirm": "never",
     "fade_inactive_pane_headers": false,
     "fade_pane_headers_in_inactive_window": false,
     "highlight_active_pane": true,
@@ -58,7 +59,7 @@
     "unix:///run/user/1000/rex/server.sock": "session:01a27bd2-d244-763a-9ee0-402f6cc59324"
   },
   "sidebar_open": true,
-  "sidebar_width": 228.0,
+  "sidebar_width": 224.0,
   "terminal": {
     "copy_on_selection": false,
     "cursor_force": false,
@@ -70,6 +71,7 @@
       "spacing_unit": "px",
       "style": "regular"
     },
+    "keep_program_background": true,
     "key_sequence_hints": true,
     "primary_selection": false,
     "selection_background": "theme",
