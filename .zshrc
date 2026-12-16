@@ -38,43 +38,24 @@ fi
 
 # Default output volume (PipeWire/WirePlumber).
 if command -v wpctl &>/dev/null; then
-    vol-change() {
-        local step='' direction=''
-        local usage='Usage: vol-change --step <1-100> (--up | --down)'
-        while [ "$#" -gt 0 ]; do
-            case "$1" in
-                -h|--help)
-                    printf '%s\n' "$usage" 'Change the default output volume by whole percentage points.' 'Example: vol-change --step 5 --down'
-                    return 0 ;;
-                --step)
-                    if [ -n "$step" ] || ! [[ "${2-}" =~ ^([1-9][0-9]?|100)$ ]]; then
-                        printf '%s\n' "$usage" >&2; return 1
-                    fi
-                    step=$2; shift ;;
-                --up|--down)
-                    if [ -n "$direction" ]; then
-                        printf '%s\n' "$usage" >&2; return 1
-                    fi
-                    case "$1" in --up) direction=+ ;; --down) direction=- ;; esac ;;
-                *) printf '%s\n' "$usage" >&2; return 1 ;;
-            esac
-            shift
-        done
-        if [ -z "$step" ] || [ -z "$direction" ]; then
-            printf '%s\n' "$usage" >&2; return 1
-        fi
-        wpctl set-volume @DEFAULT_AUDIO_SINK@ "${step}%${direction}"
-    }
-
     vol-set() {
+        local usage='Usage: vol-set <0-100> | --up [0-100] | --down [0-100]'
+        local amount='' direction=''
         case "${1-}" in
-            -h|--help) printf '%s\n' 'Usage: vol-set <0-100>' 'Set the default output volume to a percentage. Example: vol-set 40'; return 0 ;;
+            -h|--help)
+                printf '%s\n' "$usage" \
+                    'Set the default output volume, or move it up or down (by 5 if no number is given).' \
+                    'Examples: vol-set 70, vol-set --up, vol-set --down 10'
+                return 0 ;;
+            --up) direction=+; shift; amount=${1-5} ;;
+            --down) direction=-; shift; amount=${1-5} ;;
+            *) amount=${1-} ;;
         esac
-        if [ "$#" -ne 1 ] || ! [[ "$1" =~ ^(0*[0-9]{1,2}|0*100)$ ]]; then
-            printf '%s\n' 'Usage: vol-set <0-100> (whole percentage)' >&2
+        if [ "$#" -gt 1 ] || ! [[ "$amount" =~ ^([0-9]{1,2}|100)$ ]]; then
+            printf '%s\n' "$usage" >&2
             return 1
         fi
-        wpctl set-volume @DEFAULT_AUDIO_SINK@ "${1}%"
+        wpctl set-volume @DEFAULT_AUDIO_SINK@ "${amount}%${direction}"
     }
 fi
 
