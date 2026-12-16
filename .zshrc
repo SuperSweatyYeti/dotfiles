@@ -57,6 +57,20 @@ if command -v wpctl &>/dev/null; then
         fi
         wpctl set-volume @DEFAULT_AUDIO_SINK@ "${amount}%${direction}"
     }
+
+    vol-get() {
+        local usage='Usage: vol-get' out
+        case "${1-}" in
+            -h|--help) printf '%s\n' "$usage" 'Print the default output volume, e.g. 45% or 45% (muted).'; return 0 ;;
+        esac
+        if [ "$#" -gt 0 ]; then
+            printf '%s\n' "$usage" >&2
+            return 1
+        fi
+        out=$(wpctl get-volume @DEFAULT_AUDIO_SINK@) || return
+        # wpctl prints e.g. "Volume: 0.45 [MUTED]"
+        printf '%s\n' "$out" | awk '{ printf "%.0f%%%s\n", $2 * 100, /MUTED/ ? " (muted)" : "" }'
+    }
 fi
 
 # Terminal volume mixer, starting on Output Devices.
