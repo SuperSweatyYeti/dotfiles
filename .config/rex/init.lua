@@ -11,6 +11,11 @@ rex.bind("ctrl+b", "client.palette.toggle")
 -- Session picker (Ctrl+K is used for moving between panes)
 rex.bind("ctrl+shift+k", "session.switch")
 
+-- Let Ctrl+V reach the program (visual block mode in Neovim) instead of pasting.
+-- Paste with Ctrl+Shift+V.
+rex.unbind("ctrl+v")
+rex.bind("ctrl+shift+v", "pane.paste")
+
 -- Ctrl+H/J/K/L moves between panes, and works together with Neovim.
 -- The key goes to the program instead when:
 --   * the tab has only one pane, so Ctrl+L still clears the screen and so on
