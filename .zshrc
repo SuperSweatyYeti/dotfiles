@@ -1,4 +1,11 @@
 # .zshrc
+
+# Vi mode (zsh-vi-mode plugin): true = on, false = normal emacs-style keys.
+# Try it for one shell with: ZSH_VI_MODE_ENABLE=false zsh
+ZSH_VI_MODE_ENABLE=${ZSH_VI_MODE_ENABLE:-true}
+# zsh picks vi keys by itself when $EDITOR is vim/nvim, so ask for emacs keys
+[[ "$ZSH_VI_MODE_ENABLE" == true ]] || bindkey -e
+
 # User specific environment
 if [[ ! "$PATH" =~ "$HOME/.local/bin:$HOME/bin:" ]]; then
     PATH="$HOME/.local/bin:$HOME/bin:$PATH"
@@ -984,9 +991,9 @@ fi
 # Change prompt indicator to RED if command was not successful
 error_status_prompt_color() {
     if [[ $? -eq 0 || $? -eq 130 ]]; then
-        export PROMPT=$'╰─ $(python_venv_prompt)%{${COLOR6}%} ❯%{${RESET}%} '
+        export PROMPT=$'╰─ $(python_venv_prompt)%{${COLOR6}%}❯%{${RESET}%} '
     else
-        export PROMPT=$'╰─ $(python_venv_prompt)%{${COLOR7}%} ❯%{${RESET}%} '
+        export PROMPT=$'╰─ $(python_venv_prompt)%{${COLOR7}%}❯%{${RESET}%} '
     fi
 }
 # Hook function into precmd so it runs before each prompt
@@ -994,7 +1001,7 @@ autoload -Uz add-zsh-hook
 add-zsh-hook precmd error_status_prompt_color
 
 
-if source ~/.config/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh >/dev/null 2>&1  ; then
+if [[ "$ZSH_VI_MODE_ENABLE" == true ]] && source ~/.config/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh >/dev/null 2>&1  ; then
     # How long to wait for next key if possible command
     ZVM_KEYTIMEOUT=0.3
 
@@ -1108,6 +1115,26 @@ if source ~/.config/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh >/dev/null 2>
     # Hook function into precmd so it runs before each prompt
     autoload -Uz add-zsh-hook
     add-zsh-hook precmd error_status_prompt_color
+else
+    # No vi mode: do the setup that the block above does through the plugin
+    if grep -qsE '^ID=(ubuntu|debian)' /etc/os-release; then
+        alias sudoedit='sudo -E -s $EDITOR'
+    fi
+    # fzf key bindings (ctrl+r etc.)
+    if command -v fzf-share &>/dev/null; then
+        source "$(fzf-share)/key-bindings.zsh"
+        source "$(fzf-share)/completion.zsh"
+    elif command -v fzf &>/dev/null; then
+        for fzf_keys in /usr/share/fzf/shell/key-bindings.zsh /usr/share/doc/fzf/examples/key-bindings.zsh; do
+            if [[ -e "$fzf_keys" ]]; then
+                source "$fzf_keys"
+                break
+            fi
+        done
+        unset fzf_keys
+    fi
+    bindkey -M emacs '^l' autosuggest-accept
+    bindkey -M emacs '^Y' autosuggest-accept
 fi
 
 # fzf default keybinds use ctrl-y to accept
