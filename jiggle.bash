@@ -27,6 +27,17 @@ if ! systemctl --user is-active --quiet ydotool.service; then
         exit 1
     fi
 fi
+# The service counts as active before ydotoold has created its socket, so wait
+# until it accepts a no-op move.
+for (( attempt = 1; ; attempt++ )); do
+    ydotool_error=$(ydotool mousemove -- 0 0 2>&1) && break
+    if (( attempt >= 50 )); then
+        printf 'ydotoold did not become ready:\n%s\n' "$ydotool_error" >&2
+        echo "Check 'systemctl --user status ydotool.service'." >&2
+        exit 1
+    fi
+    sleep 0.1
+done
 format_duration() {
     local total=$1
     printf '%dh %dm %ds' "$((total / 3600))" "$((total % 3600 / 60))" "$((total % 60))"
