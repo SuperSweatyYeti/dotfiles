@@ -34,7 +34,7 @@ format_duration() {
 if (( DURATION_SECONDS > 0 )); then
     DURATION=$(format_duration "$DURATION_SECONDS")
 else
-    DURATION=indefinitely
+    DURATION="an unlimited time"
 fi
 START_TIME=$SECONDS
 while true; do
@@ -42,7 +42,12 @@ while true; do
     sleep 1
     ydotool mousemove -- -2 0 || exit 1
     ELAPSED=$((SECONDS - START_TIME))
-    printf 'Jiggling mouse... %s elapsed. Will run for %s\n' "$(format_duration "$ELAPSED")" "$DURATION"
+    TIME_LEFT=''
+    if (( DURATION_SECONDS > 0 )); then
+        REMAINING=$((DURATION_SECONDS - ELAPSED))
+        TIME_LEFT=" Time Left $(format_duration "$((REMAINING > 0 ? REMAINING : 0))")."
+    fi
+    printf 'Jiggling mouse... %s elapsed. Runtime set for %s.%s\n' "$(format_duration "$ELAPSED")" "$DURATION" "$TIME_LEFT"
     if (( DURATION_SECONDS > 0 && ELAPSED >= DURATION_SECONDS )); then
         break
     fi
