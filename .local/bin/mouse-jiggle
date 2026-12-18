@@ -20,6 +20,7 @@ usage() {
         'N must be a positive integer of up to 9 digits. Durations add together.' \
         'Use --until instead of duration options. A past cutoff is rejected.' \
         'With no duration or cutoff, run until you press Ctrl+C.' \
+        'Only one instance runs at a time per user.' \
         '' \
         'examples:' \
         "  $cmd --minutes 30" \
@@ -106,6 +107,19 @@ if [[ -n $UNTIL ]]; then
 elif [[ -n $UNTIL_DATE ]]; then
     error '--date requires --until'
 fi
+
+# Keep the lock open until this process exits. Never unlink the lock file:
+# another invocation could then open a different inode and acquire a second lock.
+runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$UID}
+[[ -d $runtime_dir && -O $runtime_dir ]] || error "invalid user runtime directory: $runtime_dir"
+exec {lock_fd}>>"$runtime_dir/mouse-jiggle.lock" || error 'could not open the mouse-jiggle lock'
+flock --nonblock --conflict-exit-code 75 "$lock_fd"
+case $? in
+    0) ;;
+    75) printf '%s\n' 'mouse-jiggle is already running.' >&2; exit 75 ;;
+    *) error 'could not acquire the mouse-jiggle lock' ;;
+esac
+
 if ! systemctl --user is-active --quiet ydotool.service; then
     echo 'ydotool.service is not running. Attempting to start it...' >&2
     if ! systemctl --user start ydotool.service ||

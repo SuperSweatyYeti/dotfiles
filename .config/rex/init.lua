@@ -111,21 +111,12 @@ local function colors(name)
   return out
 end
 
--- The Rex server can start before the desktop, so its panes lack the variables that GUI
--- programs need. This gets the current ones from systemd, then starts zsh as usual.
--- The programs open on the server's screen, even when the Rex app is on another computer.
-local local_display_zsh = [[
-vars=$(systemctl --user show-environment |
-  grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=')
-[ -n "$vars" ] && export $vars
-exec zsh -l
-]]
-
 -- Pane label -> startup command. The label marks a profile's panes, so splits can tell them
 -- from ordinary ones. Renaming a pane makes its splits ordinary again.
+-- zsh-local imports the desktop environment on the Rex server's machine.
 local profiles = {
   ["bash gruvbox"] = { "bash", "-c", "printf %s '" .. colors("gruvbox_dark_hard") .. "'; exec bash" },
-  ["zsh local display"] = { "sh", "-c", local_display_zsh },
+  ["zsh local display"] = { "sh", "-c", 'exec "$HOME/.local/bin/zsh-local"' },
 }
 
 local function profile_block(label, cwd)

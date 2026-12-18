@@ -976,9 +976,14 @@ python_venv_prompt() {
     fi
 }
 
+_local_display_prompt_segment() {
+    if [[ ${ZSH_LOCAL_DISPLAY:-} == 1 ]]; then
+        printf ' %%F{cyan}[local display]%%f'
+    fi
+}
+
 # ── Prompt Extra Segments (chezmoi, etc.) ────────────────────────────
-# Single function that collects all optional prompt segments.
-# Called via $(…) in precmd. If chezmoi isn't installed, this is empty.
+# Collect optional segments that follow the working directory.
 _prompt_extra_segments() {
     if (( CHEZMOI_INSTALLED )) ; then
         _chezmoi_prompt_segment
@@ -988,9 +993,9 @@ _prompt_extra_segments() {
 # precmd() for multiline to fix zsh prompt redraw issues
 NEWLINE=$'\n'
 if command -v git &>/dev/null; then
-    precmd() { print -rP $'$NEWLINE╭╴${COLOR1}%n${RESET}${COLOR4}@${RESET}${COLOR2}%m${RESET} ${COLOR3}%~${RESET} ${COLOR5}$(git_prompt) $(git_repo_name)${RESET}$(_prompt_extra_segments)' }
+    precmd() { print -rP $'$NEWLINE╭╴${COLOR1}%n${RESET}${COLOR4}@${RESET}${COLOR2}%m${RESET}$(_local_display_prompt_segment) ${COLOR3}%~${RESET} ${COLOR5}$(git_prompt) $(git_repo_name)${RESET}$(_prompt_extra_segments)' }
 else
-    precmd() { print -rP $'$NEWLINE╭╴${COLOR1}%n${RESET}${COLOR4}@${RESET}${COLOR2}%m${RESET} ${COLOR3}%~${RESET}$(_prompt_extra_segments)' }
+    precmd() { print -rP $'$NEWLINE╭╴${COLOR1}%n${RESET}${COLOR4}@${RESET}${COLOR2}%m${RESET}$(_local_display_prompt_segment) ${COLOR3}%~${RESET}$(_prompt_extra_segments)' }
 fi
 
 # Change prompt indicator to RED if command was not successful

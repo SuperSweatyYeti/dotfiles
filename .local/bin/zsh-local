@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Start a login Zsh with the local desktop's display and session bus.
+set -o pipefail
+
+# Query this machine's user bus, even from a shell with stale SSH/desktop vars.
+if ! desktop_env=$(env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="/run/user/$UID" \
+    busctl --user --timeout=3s --json=short get-property org.freedesktop.systemd1 \
+    /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Environment |
+    jq -ce '.data | map(select(test("^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XDG_SESSION_DESKTOP|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|DESKTOP_SESSION)=")))'); then
+    printf '%s\n' 'zsh-local: could not read the local systemd user environment.' >&2
+    exit 1
+fi
+
+have_display=false
+while IFS= read -r -d '' entry; do
+    case $entry in
+        DISPLAY=?*|WAYLAND_DISPLAY=?*) have_display=true ;;
+    esac
+    export "$entry"
+done < <(jq -j '.[] | ., "\u0000"' <<< "$desktop_env")
+
+if [[ $have_display != true ]]; then
+    printf '%s\n' 'zsh-local: no local display found in the systemd user environment.' >&2
+    exit 1
+fi
+
+export ZSH_LOCAL_DISPLAY=1
+exec zsh -l "$@"
