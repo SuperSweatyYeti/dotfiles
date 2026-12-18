@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+usage() {
+    local cmd=${0##*/}
+    printf '%s\n' \
+        "usage: $cmd [-h] [--time-format {12,24}]" \
+        '                    [--hours N] [--minutes N] [--seconds N]' \
+        "       or: $cmd --until TIME [--date YYYY/MM/DD] [--time-format {12,24}]" \
+        '' \
+        'Jiggle the mouse pointer using ydotool.' \
+        '' \
+        'options:' \
+        '  -h, --help           show this help message and exit' \
+        '  --hours N            add N hours to the run time' \
+        '  --minutes N          add N minutes to the run time' \
+        '  --seconds N          add N seconds to the run time' \
+        '  --until TIME         stop at a local time, e.g. 5:25pm or 17:25' \
+        '  --date YYYY/MM/DD    calendar date for --until (default: today)' \
+        '  --time-format=12|24  display the end time in 12-hour or 24-hour format (default: 12)' \
+        '' \
+        'N must be a positive integer of up to 9 digits. Durations add together.' \
+        'Use --until instead of duration options. A past cutoff is rejected.' \
+        'With no duration or cutoff, run until you press Ctrl+C.' \
+        '' \
+        'examples:' \
+        "  $cmd --minutes 30" \
+        "  $cmd --hours 1 --minutes 30" \
+        "  $cmd --until 5:25pm" \
+        "  $cmd --until 17:25 --date 2026/12/19 --time-format=24"
+}
+
+error() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+normalize_time() {
+    local pattern='^([0-9]{1,2}):([0-9]{2})[[:blank:]]*([AaPp][Mm])?$'
+    local hour minute suffix
+    [[ $1 =~ $pattern ]] || return 1
+    hour=$((10#${BASH_REMATCH[1]}))
+    minute=$((10#${BASH_REMATCH[2]}))
+    suffix=${BASH_REMATCH[3],,}
+    (( minute < 60 )) || return 1
+    if [[ -n $suffix ]]; then
+        (( hour >= 1 && hour <= 12 )) || return 1
+        hour=$((hour % 12))
+        if [[ $suffix == pm ]]; then
+            hour=$((hour + 12))
+        fi
+    else
+        (( hour < 24 )) || return 1
+    fi
+    printf '%02d:%02d' "$hour" "$minute"
+}
+
+DURATION_SECONDS=0
+UNTIL=''
+UNTIL_DATE=''
+TIME_FORMAT=12
+while (( $# > 0 )); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --hours)   multiplier=3600 ;;
+        --minutes) multiplier=60 ;;
+        --seconds) multiplier=1 ;;
+        --until|--until=*|--date|--date=*|--time-format|--time-format=*)
+            option=${1%%=*}
+            if [[ $1 == *=* ]]; then
+                value=${1#*=}
+                shift
+            else
+                value=${2:-}
+                [[ -n $value && $value != -* ]] || error "$option requires a value"
+                shift 2
+            fi
+            [[ -n $value ]] || error "$option requires a value"
+            case $option in
+                --until) UNTIL=$value ;;
+                --date) UNTIL_DATE=$value ;;
+                --time-format)
+                    [[ $value == 12 || $value == 24 ]] || error '--time-format must be 12 or 24'
+                    TIME_FORMAT=$value ;;
+            esac
+            continue ;;
+        *) printf 'Error: unknown option: %s\n' "$1" >&2; usage >&2; exit 1 ;;
+    esac
+    if [[ ! ${2:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+        printf 'Error: %s requires a positive integer (up to 9 digits)\n' "$1" >&2
+        exit 1
+    fi
+    DURATION_SECONDS=$((DURATION_SECONDS + $2 * multiplier))
+    shift 2
+done
+DEADLINE=0
+if [[ -n $UNTIL ]]; then
+    (( DURATION_SECONDS == 0 )) || error '--until cannot be combined with --hours, --minutes, or --seconds'
+    clock=$(normalize_time "$UNTIL") || error "invalid time '$UNTIL'; use a time like 5:25pm or 17:25"
+    if [[ -n $UNTIL_DATE ]]; then
+        [[ $UNTIL_DATE =~ ^[0-9]{4}/[0-9]{2}/[0-9]{2}$ ]] || error '--date must be YYYY/MM/DD'
+        day=${UNTIL_DATE//\//-}
+    else
+        printf -v day '%(%Y-%m-%d)T' -1
+    fi
+    DEADLINE=$(date -d "$day $clock" +%s 2>/dev/null) || error "invalid local date or time: $day $clock"
+    (( DEADLINE > EPOCHSECONDS )) || error "the cutoff $day $clock has already passed; use --date for a future day"
+elif [[ -n $UNTIL_DATE ]]; then
+    error '--date requires --until'
+fi
+if ! systemctl --user is-active --quiet ydotool.service; then
+    echo 'ydotool.service is not running. Attempting to start it...' >&2
+    if ! systemctl --user start ydotool.service ||
+       ! systemctl --user is-active --quiet ydotool.service; then
+        echo "Could not start ydotool.service. Check 'systemctl --user status ydotool.service'." >&2
+        exit 1
+    fi
+fi
+# The service counts as active before ydotoold has created its socket, so wait
+# until it accepts a no-op move.
+for (( attempt = 1; ; attempt++ )); do
+    ydotool_error=$(ydotool mousemove -- 0 0 2>&1) && break
+    if (( attempt >= 50 )); then
+        printf 'ydotoold did not become ready:\n%s\n' "$ydotool_error" >&2
+        echo "Check 'systemctl --user status ydotool.service'." >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+format_duration() {
+    local total=$1
+    printf '%dh %dm %ds' "$((total / 3600))" "$((total % 3600 / 60))" "$((total % 60))"
+}
+END_STATUS=''
+if [[ -n $UNTIL ]]; then
+    DURATION_SECONDS=$((DEADLINE - EPOCHSECONDS))
+    (( DURATION_SECONDS > 0 )) || error 'the cutoff has already passed'
+fi
+if (( DURATION_SECONDS > 0 )); then
+    DURATION=$(format_duration "$DURATION_SECONDS")
+    if [[ -z $UNTIL ]]; then
+        DEADLINE=$((EPOCHSECONDS + DURATION_SECONDS))
+    fi
+    if [[ $TIME_FORMAT == 24 ]]; then
+        LC_ALL=C printf -v END_TIME '%(%H:%M %Y/%m/%d)T' "$DEADLINE"
+    else
+        LC_ALL=C printf -v END_TIME '%(%I:%M %p %Y/%m/%d)T' "$DEADLINE"
+        END_TIME=${END_TIME#0}
+    fi
+    END_STATUS=" Ends at $END_TIME."
+else
+    DURATION="an unlimited time"
+fi
+START_TIME=$SECONDS
+while true; do
+    if [[ -n $UNTIL ]] && (( EPOCHSECONDS >= DEADLINE )); then
+        break
+    fi
+    ydotool mousemove -- 2 0 || exit 1
+    sleep 1
+    ydotool mousemove -- -2 0 || exit 1
+    ELAPSED=$((SECONDS - START_TIME))
+    TIME_LEFT=''
+    if (( DURATION_SECONDS > 0 )); then
+        if [[ -n $UNTIL ]]; then
+            REMAINING=$((DEADLINE - EPOCHSECONDS))
+        else
+            REMAINING=$((DURATION_SECONDS - ELAPSED))
+        fi
+        TIME_LEFT=" Time Left $(format_duration "$((REMAINING > 0 ? REMAINING : 0))")."
+    fi
+    printf 'Jiggling mouse... %s elapsed. Runtime set for %s.%s%s\n' "$(format_duration "$ELAPSED")" "$DURATION" "$TIME_LEFT" "$END_STATUS"
+    if (( DURATION_SECONDS > 0 && REMAINING <= 0 )); then
+        break
+    fi
+    sleep 1
+done

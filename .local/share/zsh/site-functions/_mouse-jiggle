@@ -1,0 +1,10 @@
+#compdef mouse-jiggle
+
+_arguments -S \
+  '(- *)'{-h,--help}'[show usage]' \
+  '*--hours[add hours to the run time]:positive number of hours:' \
+  '*--minutes[add minutes to the run time]:positive number of minutes:' \
+  '*--seconds[add seconds to the run time]:positive number of seconds:' \
+  '(--hours --minutes --seconds)--until[stop at a local time]:time (e.g. 5\:25pm or 17\:25):' \
+  '(--hours --minutes --seconds)--date[set the calendar date for --until]:date (YYYY/MM/DD):' \
+  '--time-format=[choose how to display the end time]:time format:(12 24)'

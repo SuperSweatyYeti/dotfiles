@@ -123,6 +123,11 @@ fi
 unset rc
 
 # Enable ZSH completion system
+local zsh_site_functions="${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions"
+if [[ -d "$zsh_site_functions" ]]; then
+    fpath=("$zsh_site_functions" $fpath)
+fi
+unset zsh_site_functions
 autoload -Uz compinit
 compinit
 

@@ -1,0 +1,351 @@
+#!/usr/bin/python3
+"""Place the real KDE Wayland pointer using ydotool and KWin position feedback."""
+import argparse
+from collections import deque
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from gi.repository import Gio, GLib
+
+KWIN = 'org.kde.KWin'
+SCRIPTING = 'org.kde.kwin.Scripting'
+RECEIVER = 'local.movemouse.Position'
+OBJECT = '/local/movemouse/Position'
+XML = f'''<node><interface name="{RECEIVER}"><method name="Report">
+<arg name="sample" type="s" direction="in"/></method></interface></node>'''
+
+
+class Cursor:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.name = 'movemouse_' + uuid.uuid4().hex
+        self.context = GLib.MainContext.default()
+        self.sample = None
+        self.loaded = False
+        self.registration = 0
+
+    def kwin(self, path, interface, method, signature='()', args=()):
+        return self.bus.call_sync(KWIN, path, interface, method, GLib.Variant(signature, args),
+                                  None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+
+    def report(self, _bus, sender, _path, _iface, _method, values, invocation):
+        if sender == self.owner:
+            self.sample = json.loads(values.unpack()[0])
+        invocation.return_value(GLib.Variant('()', ()))
+
+    def start(self, folder):
+        self.owner, = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                        'org.freedesktop.DBus', 'GetNameOwner',
+                                        GLib.Variant('(s)', (KWIN,)), None,
+                                        Gio.DBusCallFlags.NONE, 3000, None).unpack()
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        self.registration = self.bus.register_object(OBJECT, node.interfaces[0], self.report, None, None)
+        destination = json.dumps(self.bus.get_unique_name())
+        script = Path(folder) / 'cursor.js'
+        script.write_text(f'''
+function report() {{
+    const point = workspace.cursorPos;
+    const outputs = [];
+    for (const screen of workspace.screens) {{
+        const g = screen.geometry;
+        outputs.push([screen.name, [g.x, g.y, g.width, g.height]]);
+    }}
+    const result = [point.x, point.y, outputs];
+    callDBus({destination}, "{OBJECT}", "{RECEIVER}", "Report", JSON.stringify(result));
+}}
+workspace.cursorPosChanged.connect(report);
+report();
+''')
+        index, = self.kwin('/Scripting', SCRIPTING, 'loadScript', '(ss)', (str(script), self.name))
+        if index < 0:
+            raise RuntimeError('KWin did not load the cursor-position probe')
+        self.loaded = True
+        self.kwin(f'/Scripting/Script{index}', 'org.kde.kwin.Script', 'run')
+        until = time.monotonic() + 2
+        while self.sample is None and time.monotonic() < until:
+            self.read(0.02)
+        if self.sample is None:
+            raise RuntimeError('KWin did not report the pointer position')
+        if not self.sample[2]:
+            raise RuntimeError('KWin did not report any enabled screens')
+
+    def read(self, settle=0):
+        until = time.monotonic() + settle
+        while True:
+            while self.context.pending():
+                self.context.iteration(False)
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.005)
+        return self.sample
+
+    def close(self):
+        try:
+            if self.loaded:
+                self.kwin('/Scripting', SCRIPTING, 'unloadScript', '(s)', (self.name,))
+        finally:
+            if self.registration:
+                self.bus.unregister_object(self.registration)
+
+
+def ensure_ydotool():
+    service = ['systemctl', '--user']
+    active = [*service, 'is-active', '--quiet', 'ydotool.service']
+    status_hint = 'Check systemctl --user status ydotool.service.'
+    if subprocess.run(active, timeout=5).returncode:
+        print('ydotool.service is not running; starting it…', file=sys.stderr)
+        result = subprocess.run([*service, 'start', 'ydotool.service'],
+                                capture_output=True, text=True, timeout=15)
+        if result.returncode or subprocess.run(active, timeout=5).returncode:
+            detail = result.stderr.strip() or 'service is not active'
+            raise RuntimeError(f'could not start ydotool.service: {detail}. {status_hint}')
+
+    # systemd may mark ydotoold active before its socket accepts commands.
+    for attempt in range(50):
+        probe = subprocess.run(['ydotool', 'mousemove', '--', '0', '0'],
+                               capture_output=True, text=True, timeout=2)
+        if probe.returncode == 0:
+            return
+        if attempt < 49:
+            time.sleep(0.1)
+    detail = probe.stderr.strip() or probe.stdout.strip() or 'no response'
+    raise RuntimeError(f'ydotoold did not become ready: {detail}. {status_hint}')
+
+
+def move(dx, dy):
+    subprocess.run(['ydotool', 'mousemove', '--', str(dx), str(dy)], check=True, timeout=2)
+
+
+def grid(value):
+    match = re.fullmatch(r'([1-9][0-9]{0,5})x([1-9][0-9]{0,5})', value)
+    if not match:
+        raise argparse.ArgumentTypeError('expected WIDTHxHEIGHT, e.g. 1920x1080')
+    return tuple(map(int, match.groups()))
+
+
+def screens(geometries):
+    # KScreen reports the active mode's exact pixel dimensions, unlike a
+    # calculation from KWin's rounded logical geometry and fractional scale.
+    cmd = ['/usr/bin/systemd-run', '--user', '--wait', '--pipe', '--collect', '--quiet',
+           '/usr/bin/kscreen-doctor', '-j']
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=8)
+    if result.returncode:
+        raise RuntimeError(f'KScreen could not read display modes: {result.stderr.strip()}')
+    active = []
+    for output in json.loads(result.stdout)['outputs']:
+        name = output['name']
+        # Virtual outputs can omit 'enabled'; KWin's screen list is authoritative.
+        if not (output.get('enabled') is not False and output['connected'] and name in geometries):
+            continue
+        mode = next((m for m in output['modes'] if m['id'] == output['currentModeId']), None)
+        if mode is None:
+            raise RuntimeError(f'KScreen did not report the active pixel mode for {name}')
+        size = (mode['size']['width'], mode['size']['height'])
+        if output['rotation'] in (2, 8):  # KScreen Left, Right (quarter turns)
+            size = size[::-1]
+        active.append((output['id'], name, geometries[name], size))
+    if not active or len(active) != len(geometries):
+        raise RuntimeError('KWin and KScreen did not report the same enabled screens; try again')
+    return sorted(active)
+
+
+def contains(rect, point):
+    x, y, w, h = rect
+    return x <= point[0] < x + w and y <= point[1] < y + h
+
+
+def target_point(point, rect, resolution):
+    x, y = point
+    left, top, width, height = rect
+    pw, ph = resolution
+    if not (0 <= x < pw and 0 <= y < ph):
+        raise ValueError(f'coordinates are outside {pw}x{ph}')
+    return (left + min(width - 1, round(x * width / pw)),
+            top + min(height - 1, round(y * height / ph)))
+
+
+def relative_point(start, delta, rect, resolution):
+    return (start[0] + round(delta[0] * rect[2] / resolution[0]),
+            start[1] + round(delta[1] * rect[3] / resolution[1]))
+
+
+def shared_edge(a, b):
+    """Return waypoints just inside each output, along the shared edge."""
+    for axis in (0, 1):
+        other = 1 - axis
+        lo = max(a[other], b[other])
+        hi = min(a[other] + a[other + 2], b[other] + b[other + 2])
+        if lo >= hi:
+            continue
+        if a[axis] + a[axis + 2] == b[axis]:
+            boundary, direction = b[axis], 1
+        elif b[axis] + b[axis + 2] == a[axis]:
+            boundary, direction = a[axis], -1
+        else:
+            continue
+        before, after = [0, 0], [0, 0]
+        before[other] = after[other] = (lo + hi - 1) // 2
+        inset_a = min(32, a[axis + 2] - 1)
+        inset_b = min(32, b[axis + 2] - 1)
+        before[axis] = boundary - 1 - inset_a if direction > 0 else boundary + inset_a
+        after[axis] = boundary + inset_b if direction > 0 else boundary - 1 - inset_b
+        return [tuple(before), tuple(after)]
+    return None
+
+
+def crossings(start, goal, rectangles):
+    if contains(goal, start):
+        return []
+    current = next((rect for rect in rectangles if contains(rect, start)), None)
+    if current is None:
+        return []
+    pending = deque([(current, [])])
+    visited = {current}
+    while pending:
+        source, path = pending.popleft()
+        for dest in rectangles:
+            if dest in visited:
+                continue
+            pair = shared_edge(source, dest)
+            if pair:
+                if dest == goal:
+                    return path + pair
+                visited.add(dest)
+                pending.append((dest, path + pair))
+    return []  # Let KWin handle layouts with gaps or overlaps directly.
+
+
+def place(cursor, target, verbose):
+    unchanged = 0
+    for attempt in range(40):
+        x, y, _ = cursor.read()
+        error = target[0] - x, target[1] - y
+        if error == (0, 0):
+            return attempt
+        # Large moves are conservative; finish with one axis at a time.
+        if max(map(abs, error)) <= 8:
+            axis = 0 if abs(error[0]) >= abs(error[1]) else 1
+            delta = [0, 0]
+            delta[axis] = int(math.copysign(min(8, abs(error[axis]) + unchanged // 2), error[axis]))
+        else:
+            delta = [max(-350, min(350, round(component * 0.65))) for component in error]
+        move(*delta)
+        observed = tuple(cursor.read(0.06)[:2])
+        if verbose:
+            print(f'({x}, {y}) + ydotool {tuple(delta)} -> {observed}', file=sys.stderr)
+        unchanged = unchanged + 1 if observed == (x, y) else 0
+    raise RuntimeError(f'could not reach {target}; KWin reported {tuple(cursor.read()[:2])}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Move the KDE Wayland pointer using ydotool, with no portal prompt.')
+    parser.add_argument('-x', type=int, help='target x or signed horizontal offset, in physical pixels by default')
+    parser.add_argument('-y', type=int, help='target y or signed vertical offset, in physical pixels by default')
+    parser.add_argument('-s', '--screen', help='absolute target screen name or ID (default: the screen under the pointer)')
+    units = parser.add_mutually_exclusive_group()
+    units.add_argument('--logical', action='store_true', help='interpret coordinates as KDE logical pixels')
+    units.add_argument('--size', type=grid, metavar='WIDTHxHEIGHT', help='override the detected pixel grid')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--absolute', action='store_true', help='move to a point measured from the screen top-left (default)')
+    mode.add_argument('--relative', action='store_true', help='move by signed offsets using the starting screen’s scale')
+    mode.add_argument('-l', '--list-screens', action='store_true', help='list enabled screens and their resolutions')
+    mode.add_argument('--get-location', action='store_true', help='report the pointer position without moving it')
+    mode.add_argument('--check', action='store_true', help='verify ydotool and KWin without moving the pointer')
+    parser.add_argument('--verbose', action='store_true', help='show observed movement for each ydotool command')
+    args = parser.parse_args()
+    inspecting = args.check or args.list_screens or args.get_location
+    if inspecting and (args.x is not None or args.y is not None or args.size or args.screen or args.logical):
+        parser.error('--check, --list-screens and --get-location do not take coordinates or a screen')
+    if not inspecting:
+        if args.x is None or args.y is None:
+            parser.error('both -x and -y are required')
+        if args.relative and args.screen is not None:
+            parser.error('--screen is only for absolute moves')
+        if not args.relative and min(args.x, args.y) < 0:
+            parser.error('coordinates must be non-negative')
+        if not args.relative and args.size and (args.x >= args.size[0] or args.y >= args.size[1]):
+            parser.error('coordinates are outside the reference grid')
+    if not (args.list_screens or args.get_location) and not shutil.which('ydotool'):
+        parser.exit(1, f'{parser.prog}: ydotool not found\n')
+    cursor = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='mouse-move-') as folder:
+            cursor = Cursor()
+            cursor.start(folder)
+            x, y, geometries = cursor.read()
+            outputs = screens({name: tuple(rect) for name, rect in geometries})
+            if args.list_screens:
+                for number, name, (left, top, width, height), (pw, ph) in outputs:
+                    print(f'{number}: {name}  {pw}x{ph} physical  {width}x{height} logical  origin ({left}, {top})')
+                return 0
+            if args.get_location:
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), None)
+                if output is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                number, name, (left, top, width, height), (pw, ph) = output
+                lx, ly = x - left, y - top
+                px, py = min(pw - 1, round(lx * pw / width)), min(ph - 1, round(ly * ph / height))
+                print(f'{number} ({name}): physical ({px}, {py}), logical ({lx}, {ly})')
+                return 0
+            if args.check:
+                ensure_ydotool()
+                info = ', '.join(f'{name} ({rect[2]}x{rect[3]} logical)' for _, name, rect, _ in outputs)
+                print(f'KWin cursor feedback and ydotool available: {info}.')
+                return 0
+            x, y, _ = cursor.read()
+            current = next((o for o in outputs if contains(o[2], (x, y))), None)
+            delta = (args.x, args.y)
+            if args.relative:
+                if current is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                source = current[2]
+                ref = source[2:] if args.logical else (args.size or current[3])
+                target = relative_point((x, y), delta, source, ref)
+                output = next((o for o in outputs if contains(o[2], target)), None)
+                if output is None:
+                    parser.error('relative target is outside the enabled screens')
+                if args.verbose:
+                    print(f'Relative move from ({x}, {y}) to {target} logical desktop coordinates', file=sys.stderr)
+            else:
+                if args.screen is None:
+                    output = current or outputs[0]
+                else:
+                    output = next((o for o in outputs if args.screen in (str(o[0]), o[1])), None)
+                    if output is None:
+                        available = ', '.join(f'{o[0]} ({o[1]})' for o in outputs)
+                        parser.error(f'unknown screen {args.screen!r}; available: {available}')
+                _, name, rect, pixels = output
+                ref = rect[2:] if args.logical else (args.size or pixels)
+                try:
+                    target = target_point(delta, rect, ref)
+                except ValueError as exc:
+                    parser.error(f'{name}: {exc}')
+            _, name, rect, _ = output
+            left, top, _, _ = rect
+            ensure_ydotool()
+            steps = 0
+            for waypoint in [*crossings((x, y), rect, [o[2] for o in outputs]), target]:
+                steps += place(cursor, waypoint, args.verbose)
+            print(f'{name}: KWin verified pointer at ({target[0] - left}, {target[1] - top}) logical; {steps} ydotool moves.')
+            return 0
+    except (GLib.Error, OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f'{parser.prog}: {exc}\n')
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except GLib.Error as exc:
+                print(f'{parser.prog}: could not unload KWin probe: {exc}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
