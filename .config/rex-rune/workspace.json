@@ -1,5 +1,5 @@
 {
-  "agent_session_naming": false,
+  "agent_session_naming": true,
   "appearance_slots_seeded": true,
   "chrome_theme": "midnight",
   "client_label": null,
@@ -7,7 +7,7 @@
   "downloads": {},
   "font_fallbacks": [],
   "font_family": "JetBrainsMono Nerd Font",
-  "font_size": 11.0,
+  "font_size": 12.0,
   "font_size_unit": "pt",
   "generated_titles": false,
   "hosts": [
@@ -20,21 +20,20 @@
       "collapsed": false,
       "endpoint": "ssh://duster@192.168.23.100",
       "label": "Hermes Server",
-      "shared": {
-        "from": "unix:///run/user/1000/rex/server.sock",
-        "id": "host:01a27bd7-56f2-74aa-a3e5-c61165a0eee9"
-      },
       "shell": "bash"
     }
   ],
   "interface": {
+    "app_icon": "twilight",
     "close_confirm": "never",
     "fade_inactive_pane_headers": false,
     "fade_pane_headers_in_inactive_window": false,
     "highlight_active_pane": true,
+    "pane_padding_vertical": 4.0,
     "rounded_window_corners": true,
-    "tab_icon_color": "never",
-    "tab_icon_count": 1,
+    "tab_icon_color": "always",
+    "tab_icon_count": 2,
+    "tab_icon_tiles": true,
     "tab_numbers": true,
     "tabs_fill_available_space": true,
     "toolbar": "always"
@@ -52,16 +51,16 @@
     "working": false
   },
   "pane_density": "comfortable",
-  "pane_header": "always",
-  "pane_padding": 8.0,
+  "pane_header": "on_hover",
+  "pane_padding": 4.0,
   "sessions": {
-    "ssh://duster@192.168.23.100": "session:01a27bd7-699f-7d5b-a2f7-242c258e2c57",
-    "unix:///run/user/1000/rex/server.sock": "session:01a27bd2-d244-763a-9ee0-402f6cc59324"
+    "ssh://duster@192.168.23.100": "session:01a286a0-74d6-74f7-b1f3-c1ac94802728",
+    "unix:///run/user/1000/rex/server.sock": "session:01a28ac4-aebb-72ad-a13f-ecb28c126856"
   },
   "sidebar_open": true,
   "sidebar_width": 224.0,
   "terminal": {
-    "copy_on_selection": false,
+    "copy_on_selection": true,
     "cursor_force": false,
     "cursor_style": "block",
     "font": {
@@ -76,10 +75,10 @@
     "primary_selection": false,
     "selection_background": "theme",
     "selection_foreground": "theme",
-    "selection_rounded": false
+    "selection_rounded": true
   },
-  "terminal_theme": "follow_chrome",
-  "terminal_theme_chosen": false,
+  "terminal_theme": "named:rex/catppuccin_mocha",
+  "terminal_theme_chosen": true,
   "terminal_theme_declared": true,
   "ui_scale": 1.0,
   "updates": {

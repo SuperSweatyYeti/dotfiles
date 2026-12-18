@@ -1,6 +1,10 @@
 {
   "shortcuts": [
     {"keys": "ctrl+shift+]", "action": "client.tab.next_global"},
-    {"keys": "ctrl+shift+[", "action": "client.tab.previous_global"}
+    {"keys": "ctrl+shift+[", "action": "client.tab.previous_global"},
+    {"keys": "alt+shift+h", "action": "pane.resize", "args": {"direction": "left"}},
+    {"keys": "alt+shift+j", "action": "pane.resize", "args": {"direction": "down"}},
+    {"keys": "alt+shift+k", "action": "pane.resize", "args": {"direction": "up"}},
+    {"keys": "alt+shift+l", "action": "pane.resize", "args": {"direction": "right"}}
   ]
 }

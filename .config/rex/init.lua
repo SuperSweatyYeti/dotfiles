@@ -111,10 +111,21 @@ local function colors(name)
   return out
 end
 
+-- The Rex server can start before the desktop, so its panes lack the variables that GUI
+-- programs need. This gets the current ones from systemd, then starts zsh as usual.
+-- The programs open on the server's screen, even when the Rex app is on another computer.
+local local_display_zsh = [[
+vars=$(systemctl --user show-environment |
+  grep -E '^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE)=')
+[ -n "$vars" ] && export $vars
+exec zsh -l
+]]
+
 -- Pane label -> startup command. The label marks a profile's panes, so splits can tell them
 -- from ordinary ones. Renaming a pane makes its splits ordinary again.
 local profiles = {
   ["bash gruvbox"] = { "bash", "-c", "printf %s '" .. colors("gruvbox_dark_hard") .. "'; exec bash" },
+  ["zsh local display"] = { "sh", "-c", local_display_zsh },
 }
 
 local function profile_block(label, cwd)
@@ -137,6 +148,19 @@ rex.action{
   end,
 }
 rex.bind("ctrl+alt+1", "tab_bash_gruvbox")
+
+rex.action{
+  name     = "tab_zsh_local_display",
+  title    = "New Tab: Zsh (Local Display ENVs)",
+  category = "Profiles",
+  keywords = "zsh local display env gui wayland x11 shell profile terminal",
+  run      = function(ctx, args)
+    local w, err = rex.session.new_window{ layout = profile_block("zsh local display") }
+    if err ~= nil then error(err, 0) end
+    return { window_id = w.window_id }
+  end,
+}
+rex.bind("ctrl+alt+2", "tab_zsh_local_display")
 
 -- Splits keep the profile, or else the shell, of the pane they come from, and its
 -- folder. Any other pane (a program started directly, SSH, sessions on other hosts) gets

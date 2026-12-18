@@ -1,0 +1,160 @@
+host_order = []
+remote_control = false
+last_host = "local"
+last_session = "session:01a27bd2-d244-763a-9ee0-402f6cc59324"
+web_origins = []
+
+[[hosts]]
+id = "local"
+label = "fedoray"
+endpoint = ""
+
+[[hosts]]
+id = "hermes"
+label = "Hermes Server"
+endpoint = "ssh://duster@192.168.23.100"
+
+[interface]
+sidebar = true
+sidebar_width = 219.0
+sidebar_opacity = 1.0
+sidebar_edge = "left"
+sidebar_behavior = "always"
+sidebar_tabs = "sidebar"
+tab_strip_behavior = "always"
+sidebar_toggle_behavior = "hover"
+reveal_distance = 24.0
+glow_distance = 96.0
+bend_under_glow = true
+toggle_edge = "top"
+animation = "natural"
+quick_switcher = false
+sidebar_text_size = "large"
+sidebar_indent = 6.0
+sidebar_gesture = "swipe"
+trackpad_gestures = true
+tab_icon_color = "never"
+shell_icon_theme = "default"
+tab_icons = 3
+pane_style = "comfortable"
+pane_headers = "always"
+minimized_corner = "bottom_right"
+active_pane_opacity = 1.0
+inactive_pane_opacity = 1.0
+highlight_active_pane = true
+highlight_color = "accent"
+highlight_opacity = 1.0
+highlight_animation = "fade"
+fade_inactive = "off"
+fade_inactive_windows = false
+focus_follows_mouse = false
+autobalance_splits = true
+cycle_all_hosts = true
+activity_view = false
+activity_below_sessions = true
+
+[sidebar]
+online_only = false
+selected_hosts = [
+    "hermes",
+    "local",
+]
+collapsed_hosts = []
+
+[sidebar.collapsed_sessions]
+
+[terminal]
+line_height = 1.0
+padding_x = 8.0
+padding_y = 8.0
+copy_on_select = false
+key_hints = true
+smooth_scrolling = true
+inertial_scrolling = true
+smooth_resizing = true
+anchor = "top"
+recent_paths = true
+app_links = "ask"
+trusted_links = []
+padding_fill = "off"
+padding_fill_header = true
+cursor_style = "block"
+force_cursor_style = false
+cursor_blink = "normal"
+cursor_blink_ms = 600
+startup_command = ""
+prefer_generated_titles = false
+cursor_shaders = false
+cursor_shader = "warp"
+character_spacing = 0.0
+ligatures = false
+text_styles = "both"
+fallback_fonts = []
+improve_contrast = false
+theme_palette = false
+
+[terminal.selection]
+foreground = "theme"
+background = "theme"
+rounded = false
+copy_animation = true
+
+[themes]
+interface = "Catppuccin Mocha"
+terminal = "Catppuccin Mocha"
+interface_by_mode = false
+terminal_by_mode = false
+
+[notifications]
+notice_position = "top_right"
+activity_in_tabs = true
+include_idle = false
+system_notifications = true
+badge = true
+sounds = false
+sound_volume = 1.0
+terminal_notifications = true
+tailscale_sign_in = true
+tailscale_approval = true
+tailscale_failures = true
+update_checks = true
+
+[notifications.working]
+tabs = true
+notify = false
+sound = false
+
+[notifications.blocked]
+tabs = true
+notify = true
+sound = false
+
+[notifications.error]
+tabs = true
+notify = true
+sound = false
+
+[notifications.done]
+tabs = true
+notify = true
+sound = false
+
+[shortcuts]
+"client.tab.next" = [
+    "ctrl+shift+]",
+    "ctrl+tab",
+    "ctrl+pagedown",
+]
+"client.tab.previous" = [
+    "ctrl+shift+[",
+    "ctrl+shift+tab",
+    "ctrl+pageup",
+]
+"pane.focus_next" = []
+"pane.focus_previous" = []
+
+[recent_paths]
+
+[applied_origins]
+
+[muted_tabs]
