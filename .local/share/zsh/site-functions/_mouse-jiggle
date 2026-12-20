@@ -7,4 +7,5 @@ _arguments -S \
   '*--seconds[add seconds to the run time]:positive number of seconds:' \
   '(--hours --minutes --seconds)--until[stop at a local time]:time (e.g. 5\:25pm or 17\:25):' \
   '(--hours --minutes --seconds)--date[set the calendar date for --until]:date (YYYY/MM/DD):' \
-  '--time-format=[choose how to display the end time]:time format:(12 24)'
+  '--time-format=[choose how to display the end time]:time format:(12 24)' \
+  '--distance=[size of each jiggle in pixels (default 12)]:pixels (1-200):'

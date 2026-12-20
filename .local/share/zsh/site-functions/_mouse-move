@@ -18,6 +18,7 @@ _arguments -C -s -S \
   '(- *)'{-l,--list-screens}'[list enabled screens and resolutions]' \
   '(- *)--get-location[show pointer location without moving]' \
   '(- *)--check[check KWin and ydotool]' \
+  '--click=[click after moving, or in place]:button:(left right)' \
   '--verbose[show pointer movement feedback]' && rc=0
 
 if [[ $state == screens ]]; then

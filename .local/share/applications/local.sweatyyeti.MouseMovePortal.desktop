@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=mouse-move-portal
+Comment=Move/click the pointer through the RemoteDesktop portal (dotfiles script)
+Exec=mouse-move-portal
+Icon=input-mouse
+Terminal=true
+NoDisplay=true

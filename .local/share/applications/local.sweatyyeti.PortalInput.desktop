@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=portal-input
+Comment=Pointer and keyboard input through the RemoteDesktop portal (dotfiles script)
+Exec=portal-input
+Icon=input-keyboard
+Terminal=true
+NoDisplay=true

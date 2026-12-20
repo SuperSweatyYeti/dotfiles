@@ -1,0 +1,38 @@
+#compdef mouse-move-portal
+
+local context state state_descr line entry
+local -A opt_args
+local -a screens
+local screen_pattern='^([0-9]+):[[:space:]]+([^[:space:]]+)[[:space:]]+([0-9]+x[0-9]+)'
+local rc=1
+
+_arguments -C -s -S \
+  '(- *)'{-h,--help}'[show help]' \
+  '(-x)-x[set target x or horizontal offset]:x coordinate or offset:' \
+  '(-y)-y[set target y or vertical offset]:y coordinate or offset:' \
+  '(-s --screen --relative)'{-s,--screen=}'[choose an absolute target screen]:screen:->screens' \
+  '(--size)--logical[use KDE logical pixels]' \
+  '(--logical)--size=[override the detected pixel grid]:width x height:' \
+  '(--relative -l --list-screens --get-location --check)--absolute[move to screen coordinates (default)]' \
+  '(--absolute -l --list-screens --get-location --check -s --screen)--relative[move by signed offsets]' \
+  '(- *)'{-l,--list-screens}'[list enabled screens and resolutions]' \
+  '(- *)--get-location[show pointer location without moving]' \
+  '(- *)--forget[delete the saved approval token]' \
+  '(- *)--check[start a portal session (approval dialog the first time)]' \
+  '--click=[click after moving, or in place]:button:(left right)' \
+  '--timeout=[seconds to wait for the approval dialog]:seconds:' \
+  '--verbose[show portal session, motions and observed positions]' && rc=0
+
+if [[ $state == screens ]]; then
+  while IFS= read -r entry; do
+    if [[ $entry =~ $screen_pattern ]]; then
+      screens+=("${match[2]}:screen ${match[1]}, ${match[3]}" "${match[1]}:${match[2]}, ${match[3]}")
+    fi
+  done < <(command mouse-move-portal --list-screens 2>/dev/null)
+  if (( $#screens )); then
+    _describe -t screens 'screen' screens && rc=0
+  else
+    _message 'screen name or ID'
+  fi
+fi
+return rc

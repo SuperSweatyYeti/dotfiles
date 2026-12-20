@@ -1,0 +1,623 @@
+#!/usr/bin/python3
+"""Mouse AND keyboard input on KDE Wayland through the RemoteDesktop portal, with KWin feedback.
+
+Sibling of mouse-move-portal (fully self-contained): every pointer flag (-x/-y, --click, ...)
+plus keyboard actions --type TEXT, --key COMBO and --sleep SECONDS, run in the order given after
+any move/click. KDE asks once for pointer+keyboard access; the restore token (persist_mode 2) is
+saved and replayed, so later runs start without a dialog. `--forget` deletes it.
+
+Typing uses evdev keycodes for the US layout (shift added for capitals/symbols). Characters that
+layout can't produce (é, ñ, €, emoji) are refused before anything is sent: KDE silently drops
+portal keysyms that aren't in the active keymap."""
+import argparse
+from collections import deque
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from gi.repository import Gio, GLib
+
+KWIN = 'org.kde.KWin'
+SCRIPTING = 'org.kde.kwin.Scripting'
+RECEIVER = 'local.portalinput.Position'
+OBJECT = '/local/portalinput/Position'
+APP_ID = 'local.sweatyyeti.PortalInput'   # has a .desktop file so KDE's dialog names it
+PORTAL = 'org.freedesktop.portal.Desktop'
+PORTAL_PATH = '/org/freedesktop/portal/desktop'
+REMOTE = 'org.freedesktop.portal.RemoteDesktop'
+STATE = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'portal-input'
+TOKEN = STATE / 'restore_token'
+KEYBOARD, POINTER = 1, 2        # RemoteDesktop device type bits
+PERSIST = 2                     # persist_mode: until explicitly revoked
+BUTTONS = {'left': 0x110, 'right': 0x111}   # evdev BTN_LEFT / BTN_RIGHT
+
+# evdev keycodes (linux/input-event-codes.h)
+SHIFT = 42
+MODIFIERS = {'ctrl': 29, 'control': 29, 'shift': 42, 'alt': 56, 'altgr': 100,
+             'super': 125, 'meta': 125, 'win': 125, 'rctrl': 97, 'rshift': 54}
+KEYS = dict(MODIFIERS)
+KEYS.update({c: code for c, code in zip('qwertyuiop', range(16, 26))})
+KEYS.update({c: code for c, code in zip('asdfghjkl', range(30, 39))})
+KEYS.update({c: code for c, code in zip('zxcvbnm', range(44, 51))})
+KEYS.update({str(n): 2 + (n - 1) % 10 for n in range(1, 11)} | {'0': 11})
+KEYS.update({f'f{n}': 58 + n for n in range(1, 11)} | {'f11': 87, 'f12': 88})
+KEYS.update({
+    'esc': 1, 'escape': 1, 'minus': 12, 'equal': 13, 'backspace': 14, 'tab': 15,
+    'leftbrace': 26, 'rightbrace': 27, 'enter': 28, 'return': 28, 'semicolon': 39,
+    'apostrophe': 40, 'grave': 41, 'backslash': 43, 'comma': 51, 'dot': 52, 'period': 52,
+    'slash': 53, 'space': 57, 'capslock': 58, 'numlock': 69, 'scrolllock': 70,
+    'kpenter': 96, 'print': 99, 'sysrq': 99, 'home': 102, 'up': 103, 'pageup': 104, 'pgup': 104,
+    'left': 105, 'right': 106, 'end': 107, 'down': 108, 'pagedown': 109, 'pgdn': 109,
+    'insert': 110, 'delete': 111, 'del': 111, 'mute': 113, 'volumedown': 114, 'volumeup': 115,
+    'pause': 119, 'menu': 127, 'plus': 13})
+SHIFTED_NAMES = {'plus'}        # '+' is shift+equal on US layouts
+US_PLAIN = {c: KEYS[c] for c in 'abcdefghijklmnopqrstuvwxyz0123456789'}
+US_PLAIN.update({' ': 57, '\n': 28, '\t': 15, '-': 12, '=': 13, '[': 26, ']': 27, ';': 39,
+                 "'": 40, '`': 41, '\\': 43, ',': 51, '.': 52, '/': 53})
+US_SHIFT = {c.upper(): KEYS[c] for c in 'abcdefghijklmnopqrstuvwxyz'}
+US_SHIFT.update(dict(zip('!@#$%^&*()', range(2, 12))))
+US_SHIFT.update({'_': 12, '+': 13, '{': 26, '}': 27, ':': 39, '"': 40, '~': 41, '|': 43,
+                 '<': 51, '>': 52, '?': 53})
+
+
+def parse_combo(text):
+    """'ctrl+shift+t' / 'enter' / 'tab*3' -> (list of keycodes to hold, repeat count)."""
+    spec, _, times = text.strip().lower().partition('*')
+    repeat = int(times) if times else 1
+    if not 1 <= repeat <= 100:
+        raise ValueError(f'{text!r}: repeat must be 1..100')
+    parts = [p.strip() for p in spec.split('+')]
+    if not all(parts):
+        raise ValueError(f'{text!r}: empty key name (use "plus" for the + key)')
+    *mods, key = parts
+    for mod in mods:
+        if mod not in MODIFIERS:
+            raise ValueError(f'{text!r}: {mod!r} is not a modifier ({", ".join(sorted(set(MODIFIERS)))})')
+    if key not in KEYS:
+        raise ValueError(f'{text!r}: unknown key {key!r} (see --list-keys)')
+    codes = [MODIFIERS[m] for m in mods] + ([SHIFT] if key in SHIFTED_NAMES else []) + [KEYS[key]]
+    return list(dict.fromkeys(codes)), repeat
+
+
+class Ordered(argparse.Action):
+    """Collect --type/--key/--sleep into one list, keeping their command-line order."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        kind = option_string.lstrip('-')
+        if kind == 'key':
+            try:
+                parse_combo(values)
+            except ValueError as exc:
+                parser.error(str(exc))
+        if kind == 'type':
+            bad = sorted({ch for ch in values if ch not in US_PLAIN and ch not in US_SHIFT})
+            if bad:
+                parser.error(f'--type can only send US-keyboard characters; not supported: {" ".join(map(repr, bad))}')
+        if kind == 'sleep' and not 0 <= values <= 60:
+            parser.error('--sleep must be 0..60 seconds')
+        setattr(namespace, self.dest, [*(getattr(namespace, self.dest) or []), (kind, values)])
+
+
+def run_keys(portal, actions, delay):
+    """Run the keyboard actions in order; return a short summary."""
+    done = []
+    for kind, value in actions:
+        if kind == 'sleep':
+            time.sleep(value)
+            done.append(f'waited {value:g}s')
+        elif kind == 'key':
+            codes, repeat = parse_combo(value)
+            for _ in range(repeat):
+                portal.tap(codes, delay)
+            done.append(f'pressed {value}')
+        else:
+            for ch in value:
+                if ch in US_PLAIN:
+                    portal.tap([US_PLAIN[ch]], delay)
+                else:
+                    portal.tap([SHIFT, US_SHIFT[ch]], delay)
+            done.append(f'typed {len(value)} character{"s" if len(value) != 1 else ""}')
+    return ', '.join(done)
+XML = f'''<node><interface name="{RECEIVER}"><method name="Report">
+<arg name="sample" type="s" direction="in"/></method></interface></node>'''
+
+
+class Cursor:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.name = 'portalinput_' + uuid.uuid4().hex
+        self.context = GLib.MainContext.default()
+        self.sample = None
+        self.loaded = False
+        self.registration = 0
+
+    def kwin(self, path, interface, method, signature='()', args=()):
+        return self.bus.call_sync(KWIN, path, interface, method, GLib.Variant(signature, args),
+                                  None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+
+    def report(self, _bus, sender, _path, _iface, _method, values, invocation):
+        if sender == self.owner:
+            self.sample = json.loads(values.unpack()[0])
+        invocation.return_value(GLib.Variant('()', ()))
+
+    def start(self, folder):
+        self.owner, = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                        'org.freedesktop.DBus', 'GetNameOwner',
+                                        GLib.Variant('(s)', (KWIN,)), None,
+                                        Gio.DBusCallFlags.NONE, 3000, None).unpack()
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        self.registration = self.bus.register_object(OBJECT, node.interfaces[0], self.report, None, None)
+        destination = json.dumps(self.bus.get_unique_name())
+        script = Path(folder) / 'cursor.js'
+        script.write_text(f'''
+function report() {{
+    const point = workspace.cursorPos;
+    const outputs = [];
+    for (const screen of workspace.screens) {{
+        const g = screen.geometry;
+        outputs.push([screen.name, [g.x, g.y, g.width, g.height]]);
+    }}
+    const result = [point.x, point.y, outputs];
+    callDBus({destination}, "{OBJECT}", "{RECEIVER}", "Report", JSON.stringify(result));
+}}
+workspace.cursorPosChanged.connect(report);
+report();
+''')
+        index, = self.kwin('/Scripting', SCRIPTING, 'loadScript', '(ss)', (str(script), self.name))
+        if index < 0:
+            raise RuntimeError('KWin did not load the cursor-position probe')
+        self.loaded = True
+        self.kwin(f'/Scripting/Script{index}', 'org.kde.kwin.Script', 'run')
+        until = time.monotonic() + 2
+        while self.sample is None and time.monotonic() < until:
+            self.read(0.02)
+        if self.sample is None:
+            raise RuntimeError('KWin did not report the pointer position')
+        if not self.sample[2]:
+            raise RuntimeError('KWin did not report any enabled screens')
+
+    def read(self, settle=0):
+        until = time.monotonic() + settle
+        while True:
+            while self.context.pending():
+                self.context.iteration(False)
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.005)
+        return self.sample
+
+    def close(self):
+        try:
+            if self.loaded:
+                self.kwin('/Scripting', SCRIPTING, 'unloadScript', '(s)', (self.name,))
+        finally:
+            if self.registration:
+                self.bus.unregister_object(self.registration)
+
+
+class Portal:
+    """A RemoteDesktop portal session with pointer and keyboard access."""
+
+    def __init__(self, verbose=False):
+        self.verbose = verbose
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.context = GLib.MainContext.default()
+        self.session = None
+        self.held = []
+        # Host (non-Flatpak) apps identify themselves first, so the permission belongs to an app
+        # id and not to "unknown". Must be the first portal call on this connection.
+        try:
+            self.call('org.freedesktop.host.portal.Registry', 'Register', '(sa{sv})', (APP_ID, {}))
+        except GLib.Error as exc:
+            if verbose:
+                print(f'portal app-id registration skipped: {exc.message}', file=sys.stderr)
+        sender = self.bus.get_unique_name()[1:].replace('.', '_')
+        self.request_prefix = f'{PORTAL_PATH}/request/{sender}/'
+
+    def call(self, interface, method, signature, args):
+        return self.bus.call_sync(PORTAL, PORTAL_PATH, interface, method, GLib.Variant(signature, args),
+                                  None, Gio.DBusCallFlags.NONE, 10000, None).unpack()
+
+    def request(self, method, signature, args, options, timeout):
+        """Call a portal method that answers through a Request object; return its results."""
+        token = 'mmp' + uuid.uuid4().hex[:12]
+        path = self.request_prefix + token
+        answer = []
+
+        def on_response(_bus, _sender, _path, _iface, _signal, params):
+            answer.append(params.unpack())
+        sub_id = self.bus.signal_subscribe(PORTAL, 'org.freedesktop.portal.Request', 'Response', path,
+                                           None, Gio.DBusSignalFlags.NO_MATCH_RULE, on_response)
+        self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                           'AddMatch', GLib.Variant('(s)', (f"type='signal',interface='org.freedesktop.portal.Request',"
+                                                            f"member='Response',path='{path}'",)),
+                           None, Gio.DBusCallFlags.NONE, 3000, None)
+        try:
+            options = dict(options, handle_token=GLib.Variant('s', token))
+            self.call(REMOTE, method, signature, (*args, options))
+            until = time.monotonic() + timeout
+            while not answer:
+                if time.monotonic() > until:
+                    raise RuntimeError(f'the portal did not answer {method} within {timeout:.0f} s'
+                                       + (' (permission dialog left open?)' if method == 'Start' else ''))
+                while self.context.pending():
+                    self.context.iteration(False)
+                time.sleep(0.01)
+        finally:
+            self.bus.signal_unsubscribe(sub_id)
+        code, results = answer[0]
+        if code == 1:
+            raise RuntimeError(f'portal {method}: permission denied (dialog cancelled)')
+        if code != 0:
+            raise RuntimeError(f'portal {method} failed (response {code})')
+        return results
+
+    def start(self, timeout):
+        started = time.monotonic()
+        res = self.request('CreateSession', '(a{sv})', (),
+                           {'session_handle_token': GLib.Variant('s', 'mmp' + uuid.uuid4().hex[:12])}, 10)
+        self.session = res['session_handle']
+        token = TOKEN.read_text().strip() if TOKEN.exists() else ''
+        options = {'types': GLib.Variant('u', POINTER | KEYBOARD), 'persist_mode': GLib.Variant('u', PERSIST)}
+        if token:
+            options['restore_token'] = GLib.Variant('s', token)
+        self.request('SelectDevices', '(oa{sv})', (self.session,), options, 10)
+        res = self.request('Start', '(osa{sv})', (self.session, ''), {}, timeout)
+        missing = [n for n, bit in (('pointer', POINTER), ('keyboard', KEYBOARD)) if not res.get('devices', 0) & bit]
+        if missing:
+            raise RuntimeError(f'the portal session was started without {" and ".join(missing)} access '
+                               '(allow both in the dialog; --forget, then try again)')
+        new = res.get('restore_token')
+        if new:
+            STATE.mkdir(parents=True, exist_ok=True)
+            tmp = TOKEN.with_suffix('.tmp')
+            tmp.write_text(new)
+            tmp.chmod(0o600)
+            tmp.replace(TOKEN)
+        self.restored = bool(token)
+        if self.verbose:
+            how = 'restore token replayed' if token else 'no saved token (first approval)'
+            print(f'portal session ready after {time.monotonic() - started:.2f}s; {how}; '
+                  f'new token {"saved" if new else "NOT returned"}', file=sys.stderr)
+        return bool(new)
+
+    def motion(self, dx, dy):
+        self.call(REMOTE, 'NotifyPointerMotion', '(oa{sv}dd)', (self.session, {}, float(dx), float(dy)))
+
+    def click(self, button):
+        for state in (1, 0):
+            self.call(REMOTE, 'NotifyPointerButton', '(oa{sv}iu)', (self.session, {}, BUTTONS[button], state))
+            time.sleep(0.03)
+
+    def key(self, code, pressed):
+        self.call(REMOTE, 'NotifyKeyboardKeycode', '(oa{sv}iu)', (self.session, {}, code, int(pressed)))
+        if pressed:
+            self.held.append(code)
+        elif code in self.held:
+            self.held.remove(code)
+
+    def tap(self, codes, delay):
+        """Press codes in order (modifiers first), then release them in reverse."""
+        for code in codes:
+            self.key(code, True)
+            time.sleep(delay)
+        for code in reversed(codes):
+            self.key(code, False)
+            time.sleep(delay)
+
+    def close(self):
+        for code in reversed(self.held):   # never leave a modifier stuck down
+            try:
+                self.key(code, False)
+            except GLib.Error:
+                pass
+        if self.session:
+            try:
+                self.bus.call_sync(PORTAL, self.session, 'org.freedesktop.portal.Session', 'Close', None,
+                                   None, Gio.DBusCallFlags.NONE, 3000, None)
+            except GLib.Error:
+                pass
+            self.session = None
+
+
+def grid(value):
+    match = re.fullmatch(r'([1-9][0-9]{0,5})x([1-9][0-9]{0,5})', value)
+    if not match:
+        raise argparse.ArgumentTypeError('expected WIDTHxHEIGHT, e.g. 1920x1080')
+    return tuple(map(int, match.groups()))
+
+
+def screens(geometries):
+    # KScreen reports the active mode's exact pixel dimensions, unlike a
+    # calculation from KWin's rounded logical geometry and fractional scale.
+    cmd = ['/usr/bin/systemd-run', '--user', '--wait', '--pipe', '--collect', '--quiet',
+           '/usr/bin/kscreen-doctor', '-j']
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=8)
+    if result.returncode:
+        raise RuntimeError(f'KScreen could not read display modes: {result.stderr.strip()}')
+    active = []
+    for output in json.loads(result.stdout)['outputs']:
+        name = output['name']
+        # Virtual outputs can omit 'enabled'; KWin's screen list is authoritative.
+        if not (output.get('enabled') is not False and output['connected'] and name in geometries):
+            continue
+        mode = next((m for m in output['modes'] if m['id'] == output['currentModeId']), None)
+        if mode is None:
+            raise RuntimeError(f'KScreen did not report the active pixel mode for {name}')
+        size = (mode['size']['width'], mode['size']['height'])
+        if output['rotation'] in (2, 8):  # KScreen Left, Right (quarter turns)
+            size = size[::-1]
+        active.append((output['id'], name, geometries[name], size))
+    if not active or len(active) != len(geometries):
+        raise RuntimeError('KWin and KScreen did not report the same enabled screens; try again')
+    return sorted(active)
+
+
+def contains(rect, point):
+    x, y, w, h = rect
+    return x <= point[0] < x + w and y <= point[1] < y + h
+
+
+def target_point(point, rect, resolution):
+    x, y = point
+    left, top, width, height = rect
+    pw, ph = resolution
+    if not (0 <= x < pw and 0 <= y < ph):
+        raise ValueError(f'coordinates are outside {pw}x{ph}')
+    return (left + min(width - 1, round(x * width / pw)),
+            top + min(height - 1, round(y * height / ph)))
+
+
+def relative_point(start, delta, rect, resolution):
+    return (start[0] + round(delta[0] * rect[2] / resolution[0]),
+            start[1] + round(delta[1] * rect[3] / resolution[1]))
+
+
+def shared_edge(a, b):
+    """Return waypoints just inside each output, along the shared edge."""
+    for axis in (0, 1):
+        other = 1 - axis
+        lo = max(a[other], b[other])
+        hi = min(a[other] + a[other + 2], b[other] + b[other + 2])
+        if lo >= hi:
+            continue
+        if a[axis] + a[axis + 2] == b[axis]:
+            boundary, direction = b[axis], 1
+        elif b[axis] + b[axis + 2] == a[axis]:
+            boundary, direction = a[axis], -1
+        else:
+            continue
+        before, after = [0, 0], [0, 0]
+        before[other] = after[other] = (lo + hi - 1) // 2
+        inset_a = min(32, a[axis + 2] - 1)
+        inset_b = min(32, b[axis + 2] - 1)
+        before[axis] = boundary - 1 - inset_a if direction > 0 else boundary + inset_a
+        after[axis] = boundary + inset_b if direction > 0 else boundary - 1 - inset_b
+        return [tuple(before), tuple(after)]
+    return None
+
+
+def crossings(start, goal, rectangles):
+    if contains(goal, start):
+        return []
+    current = next((rect for rect in rectangles if contains(rect, start)), None)
+    if current is None:
+        return []
+    pending = deque([(current, [])])
+    visited = {current}
+    while pending:
+        source, path = pending.popleft()
+        for dest in rectangles:
+            if dest in visited:
+                continue
+            pair = shared_edge(source, dest)
+            if pair:
+                if dest == goal:
+                    return path + pair
+                visited.add(dest)
+                pending.append((dest, path + pair))
+    return []  # Let KWin handle layouts with gaps or overlaps directly.
+
+
+def place(cursor, portal, target, verbose):
+    """Relative portal motion in logical px, gain learned from KWin's feedback per axis."""
+    gain = [1.0, 1.0]
+    for attempt in range(25):
+        x, y, _ = cursor.read()
+        error = target[0] - x, target[1] - y
+        if error == (0, 0):
+            return attempt
+        # Aim a quarter pixel short of the far edge: KWin keeps a float position.
+        delta = [(err - math.copysign(0.25, err)) / g if err else 0.0 for err, g in zip(error, gain)]
+        portal.motion(*delta)
+        observed = tuple(cursor.read(0.06)[:2])
+        if verbose:
+            print(f'({x}, {y}) + portal ({delta[0]:.2f}, {delta[1]:.2f}) -> {observed}', file=sys.stderr)
+        for axis in (0, 1):
+            moved = observed[axis] - (x, y)[axis]
+            if abs(delta[axis]) >= 4 and moved:
+                gain[axis] = max(0.2, min(5.0, moved / delta[axis]))
+    raise RuntimeError(f'could not reach {target}; KWin reported {tuple(cursor.read()[:2])}')
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Pointer and keyboard input on KDE Wayland through the RemoteDesktop portal '
+                    '(KDE asks once; the approval is remembered).',
+        epilog='examples: portal-input -x 960 -y 540 --click left --type "hello" --key enter | '
+               'portal-input --key ctrl+l --type example.com --key enter | portal-input --key alt+tab')
+    parser.add_argument('-x', type=int, help='target x or signed horizontal offset, in physical pixels by default')
+    parser.add_argument('-y', type=int, help='target y or signed vertical offset, in physical pixels by default')
+    parser.add_argument('-s', '--screen', help='absolute target screen name or ID (default: the screen under the pointer)')
+    units = parser.add_mutually_exclusive_group()
+    units.add_argument('--logical', action='store_true', help='interpret coordinates as KDE logical pixels')
+    units.add_argument('--size', type=grid, metavar='WIDTHxHEIGHT', help='override the detected pixel grid')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--absolute', action='store_true', help='move to a point measured from the screen top-left (default)')
+    mode.add_argument('--relative', action='store_true', help='move by signed offsets using the starting screen’s scale')
+    mode.add_argument('-l', '--list-screens', action='store_true', help='list enabled screens and their resolutions')
+    mode.add_argument('--get-location', action='store_true', help='report the pointer position without moving it')
+    mode.add_argument('--list-keys', action='store_true', help='list the key names --key accepts')
+    mode.add_argument('--forget', action='store_true', help='delete the saved approval token (next run asks again)')
+    mode.add_argument('--check', action='store_true', help='start a portal session (shows the approval dialog the first time) and verify KWin, without moving')
+    parser.add_argument('--click', choices=('left', 'right'),
+                        help='click this button after the verified move; without -x/-y, click where the pointer is')
+    keys = parser.add_argument_group('keyboard (run in the order given, after any move and click)')
+    keys.add_argument('--type', dest='actions', action=Ordered, metavar='TEXT',
+                      help='type text: anything on a US keyboard (letters, digits, symbols, space, tab, newline)')
+    keys.add_argument('--key', dest='actions', action=Ordered, metavar='COMBO',
+                      help='press a key or combo, e.g. enter, ctrl+l, ctrl+shift+t, alt+f4, tab*3')
+    keys.add_argument('--sleep', dest='actions', action=Ordered, type=float, metavar='SECONDS',
+                      help='pause between keyboard actions')
+    keys.add_argument('--key-delay', type=float, default=12, metavar='MS',
+                      help='delay between key events in ms (default 12; raise it for slow apps)')
+    parser.add_argument('--timeout', type=float, default=120, metavar='SECONDS',
+                        help='how long to wait for the approval dialog (default 120)')
+    parser.add_argument('--verbose', action='store_true', help='show the portal session, each motion and the observed position')
+    args = parser.parse_args()
+    args.actions = args.actions or []
+    if not 0 <= args.key_delay <= 1000:
+        parser.error('--key-delay must be 0..1000 ms')
+    if args.list_keys:
+        if args.x is not None or args.y is not None or args.click or args.actions:
+            parser.error('--list-keys takes no other options')
+        print('modifiers (combine with +):', ' '.join(sorted(set(MODIFIERS))))
+        print('keys:', ' '.join(sorted(set(KEYS) - set(MODIFIERS), key=lambda k: (len(k) > 1, k))))
+        print('repeat with *N (tab*3). --type handles any US-keyboard text, including symbols and capitals.')
+        return 0
+    if args.forget:
+        if args.x is not None or args.y is not None or args.click or args.actions:
+            parser.error('--forget takes no other options')
+        TOKEN.unlink(missing_ok=True)
+        print(f'forgot the saved approval ({TOKEN}); the next run asks again. '
+              'To revoke it in KDE too: System Settings > Apps & Windows > Application Permissions.')
+        return 0
+    inspecting = args.check or args.list_screens or args.get_location
+    if inspecting and (args.x is not None or args.y is not None or args.size or args.screen or args.logical
+                       or args.click or args.actions):
+        parser.error('--check, --list-screens and --get-location do not take coordinates, a screen, '
+                     '--click or keyboard actions')
+    moving = args.x is not None or args.y is not None
+    click_only = not inspecting and args.click and not moving
+    keys_only = not inspecting and not moving and not args.click and bool(args.actions)
+    if (click_only or keys_only) and (args.size or args.screen or args.logical or args.relative or args.absolute):
+        parser.error('without -x/-y nothing moves; screen, units and mode options need coordinates')
+    if not inspecting and not click_only and not keys_only:
+        if args.x is None or args.y is None:
+            parser.error('both -x and -y are required')
+        if args.relative and args.screen is not None:
+            parser.error('--screen is only for absolute moves')
+        if not args.relative and min(args.x, args.y) < 0:
+            parser.error('coordinates must be non-negative')
+        if not args.relative and args.size and (args.x >= args.size[0] or args.y >= args.size[1]):
+            parser.error('coordinates are outside the reference grid')
+    cursor = portal = None
+    delay = args.key_delay / 1000
+    try:
+        with tempfile.TemporaryDirectory(prefix='portal-input-') as folder:
+            if keys_only:                       # no pointer work: skip the KWin probe entirely
+                portal = Portal(args.verbose)
+                portal.start(args.timeout)
+                summary = run_keys(portal, args.actions, delay)
+                print(f'{summary[0].upper()}{summary[1:]}.')
+                return 0
+            cursor = Cursor()
+            cursor.start(folder)
+            x, y, geometries = cursor.read()
+            outputs = screens({name: tuple(rect) for name, rect in geometries})
+            if args.list_screens:
+                for number, name, (left, top, width, height), (pw, ph) in outputs:
+                    print(f'{number}: {name}  {pw}x{ph} physical  {width}x{height} logical  origin ({left}, {top})')
+                return 0
+            if args.get_location:
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), None)
+                if output is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                number, name, (left, top, width, height), (pw, ph) = output
+                lx, ly = x - left, y - top
+                px, py = min(pw - 1, round(lx * pw / width)), min(ph - 1, round(ly * ph / height))
+                print(f'{number} ({name}): physical ({px}, {py}), logical ({lx}, {ly})')
+                return 0
+            if args.check:
+                portal = Portal(args.verbose)
+                saved = portal.start(args.timeout)
+                info = ', '.join(f'{name} ({rect[2]}x{rect[3]} logical)' for _, name, rect, _ in outputs)
+                how = 'approval remembered' if portal.restored else 'approved now'
+                print(f'KWin cursor feedback and RemoteDesktop portal pointer + keyboard available ({how}; '
+                      f'token {"saved" if saved else "NOT saved - the next run will ask again"}): {info}.')
+                return 0
+            if click_only:
+                portal = Portal(args.verbose)
+                portal.start(args.timeout)
+                portal.click(args.click)
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), outputs[0])
+                keyed = f'; {run_keys(portal, args.actions, delay)}' if args.actions else ''
+                print(f'{output[1]}: {args.click} click at ({x - output[2][0]}, {y - output[2][1]}) logical{keyed}.')
+                return 0
+            x, y, _ = cursor.read()
+            current = next((o for o in outputs if contains(o[2], (x, y))), None)
+            delta = (args.x, args.y)
+            if args.relative:
+                if current is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                source = current[2]
+                ref = source[2:] if args.logical else (args.size or current[3])
+                target = relative_point((x, y), delta, source, ref)
+                output = next((o for o in outputs if contains(o[2], target)), None)
+                if output is None:
+                    parser.error('relative target is outside the enabled screens')
+                if args.verbose:
+                    print(f'Relative move from ({x}, {y}) to {target} logical desktop coordinates', file=sys.stderr)
+            else:
+                if args.screen is None:
+                    output = current or outputs[0]
+                else:
+                    output = next((o for o in outputs if args.screen in (str(o[0]), o[1])), None)
+                    if output is None:
+                        available = ', '.join(f'{o[0]} ({o[1]})' for o in outputs)
+                        parser.error(f'unknown screen {args.screen!r}; available: {available}')
+                _, name, rect, pixels = output
+                ref = rect[2:] if args.logical else (args.size or pixels)
+                try:
+                    target = target_point(delta, rect, ref)
+                except ValueError as exc:
+                    parser.error(f'{name}: {exc}')
+            _, name, rect, _ = output
+            left, top, _, _ = rect
+            portal = Portal(args.verbose)
+            portal.start(args.timeout)
+            steps = 0
+            for waypoint in [*crossings((x, y), rect, [o[2] for o in outputs]), target]:
+                steps += place(cursor, portal, waypoint, args.verbose)
+            clicked = ''
+            if args.click:
+                portal.click(args.click)
+                clicked = f'; {args.click} click'
+            if args.actions:
+                clicked += f'; {run_keys(portal, args.actions, delay)}'
+            print(f'{name}: KWin verified pointer at ({target[0] - left}, {target[1] - top}) logical; '
+                  f'{steps} portal moves{clicked}.')
+            return 0
+    except (GLib.Error, OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f'{parser.prog}: {exc}\n')
+    finally:
+        if portal is not None:
+            portal.close()
+        if cursor is not None:
+            try:
+                cursor.close()
+            except GLib.Error as exc:
+                print(f'{parser.prog}: could not unload KWin probe: {exc}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

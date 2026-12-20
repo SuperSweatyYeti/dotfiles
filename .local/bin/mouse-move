@@ -124,6 +124,14 @@ def move(dx, dy):
     subprocess.run(['ydotool', 'mousemove', '--', str(dx), str(dy)], check=True, timeout=2)
 
 
+BUTTONS = {'left': '0xC0', 'right': '0xC1'}  # ydotool click: 0x40 down | 0x80 up | button
+
+
+def click(button):
+    subprocess.run(['ydotool', 'click', BUTTONS[button]], check=True, timeout=2,
+                   stdout=subprocess.DEVNULL)  # ydotool echoes the code ("c1 111")
+
+
 def grid(value):
     match = re.fullmatch(r'([1-9][0-9]{0,5})x([1-9][0-9]{0,5})', value)
     if not match:
@@ -259,12 +267,18 @@ def main():
     mode.add_argument('-l', '--list-screens', action='store_true', help='list enabled screens and their resolutions')
     mode.add_argument('--get-location', action='store_true', help='report the pointer position without moving it')
     mode.add_argument('--check', action='store_true', help='verify ydotool and KWin without moving the pointer')
+    parser.add_argument('--click', choices=('left', 'right'),
+                        help='click this button after the verified move; without -x/-y, click where the pointer is')
     parser.add_argument('--verbose', action='store_true', help='show observed movement for each ydotool command')
     args = parser.parse_args()
     inspecting = args.check or args.list_screens or args.get_location
-    if inspecting and (args.x is not None or args.y is not None or args.size or args.screen or args.logical):
-        parser.error('--check, --list-screens and --get-location do not take coordinates or a screen')
-    if not inspecting:
+    if inspecting and (args.x is not None or args.y is not None or args.size or args.screen or args.logical
+                       or args.click):
+        parser.error('--check, --list-screens and --get-location do not take coordinates, a screen or --click')
+    click_only = not inspecting and args.click and args.x is None and args.y is None
+    if click_only and (args.size or args.screen or args.logical or args.relative or args.absolute):
+        parser.error('--click without -x/-y clicks in place; it takes no screen, units or mode')
+    if not inspecting and not click_only:
         if args.x is None or args.y is None:
             parser.error('both -x and -y are required')
         if args.relative and args.screen is not None:
@@ -301,6 +315,13 @@ def main():
                 info = ', '.join(f'{name} ({rect[2]}x{rect[3]} logical)' for _, name, rect, _ in outputs)
                 print(f'KWin cursor feedback and ydotool available: {info}.')
                 return 0
+            if click_only:
+                ensure_ydotool()
+                click(args.click)
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), outputs[0])
+                print(f'{output[1]}: {args.click} click at ({x - output[2][0]}, {y - output[2][1]}) logical.')
+                return 0
             x, y, _ = cursor.read()
             current = next((o for o in outputs if contains(o[2], (x, y))), None)
             delta = (args.x, args.y)
@@ -335,7 +356,12 @@ def main():
             steps = 0
             for waypoint in [*crossings((x, y), rect, [o[2] for o in outputs]), target]:
                 steps += place(cursor, waypoint, args.verbose)
-            print(f'{name}: KWin verified pointer at ({target[0] - left}, {target[1] - top}) logical; {steps} ydotool moves.')
+            clicked = ''
+            if args.click:
+                click(args.click)
+                clicked = f'; {args.click} click'
+            print(f'{name}: KWin verified pointer at ({target[0] - left}, {target[1] - top}) logical; '
+                  f'{steps} ydotool moves{clicked}.')
             return 0
     except (GLib.Error, OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         parser.exit(1, f'{parser.prog}: {exc}\n')

@@ -1,0 +1,392 @@
+#!/usr/bin/python3
+"""Place the real KDE Wayland pointer with a temporary virtual ABSOLUTE pointer (uinput)
+and KWin position feedback.
+
+Sibling of mouse-move (same flags and KWin probe, fully self-contained). Instead of ydotool's
+accelerated relative nudges it creates a tablet-style uinput device (ABS_X/ABS_Y + mouse
+buttons, like a VM's USB tablet). libinput passes absolute motion through without
+acceleration, so one write lands the pointer; KWin feedback verifies it (and corrects).
+No portal and no ydotoold: needs write access to /dev/uinput (uinput group)."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from evdev import AbsInfo, UInput, ecodes as e
+from gi.repository import Gio, GLib
+
+KWIN = 'org.kde.KWin'
+SCRIPTING = 'org.kde.kwin.Scripting'
+RECEIVER = 'local.movemouseabs.Position'
+OBJECT = '/local/movemouseabs/Position'
+XML = f'''<node><interface name="{RECEIVER}"><method name="Report">
+<arg name="sample" type="s" direction="in"/></method></interface></node>'''
+
+
+UINPUT = '/dev/uinput'
+MAX = 65535
+NAME = 'mouse-move-abs virtual pointer'
+
+
+class Cursor:
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.name = 'movemouseabs_' + uuid.uuid4().hex
+        self.context = GLib.MainContext.default()
+        self.sample = None
+        self.loaded = False
+        self.registration = 0
+
+    def kwin(self, path, interface, method, signature='()', args=()):
+        return self.bus.call_sync(KWIN, path, interface, method, GLib.Variant(signature, args),
+                                  None, Gio.DBusCallFlags.NONE, 3000, None).unpack()
+
+    def report(self, _bus, sender, _path, _iface, _method, values, invocation):
+        if sender == self.owner:
+            self.sample = json.loads(values.unpack()[0])
+        invocation.return_value(GLib.Variant('()', ()))
+
+    def start(self, folder):
+        self.owner, = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                        'org.freedesktop.DBus', 'GetNameOwner',
+                                        GLib.Variant('(s)', (KWIN,)), None,
+                                        Gio.DBusCallFlags.NONE, 3000, None).unpack()
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        self.registration = self.bus.register_object(OBJECT, node.interfaces[0], self.report, None, None)
+        destination = json.dumps(self.bus.get_unique_name())
+        script = Path(folder) / 'cursor.js'
+        script.write_text(f'''
+function report() {{
+    const point = workspace.cursorPos;
+    const outputs = [];
+    for (const screen of workspace.screens) {{
+        const g = screen.geometry;
+        outputs.push([screen.name, [g.x, g.y, g.width, g.height]]);
+    }}
+    const result = [point.x, point.y, outputs];
+    callDBus({destination}, "{OBJECT}", "{RECEIVER}", "Report", JSON.stringify(result));
+}}
+workspace.cursorPosChanged.connect(report);
+report();
+''')
+        index, = self.kwin('/Scripting', SCRIPTING, 'loadScript', '(ss)', (str(script), self.name))
+        if index < 0:
+            raise RuntimeError('KWin did not load the cursor-position probe')
+        self.loaded = True
+        self.kwin(f'/Scripting/Script{index}', 'org.kde.kwin.Script', 'run')
+        until = time.monotonic() + 2
+        while self.sample is None and time.monotonic() < until:
+            self.read(0.02)
+        if self.sample is None:
+            raise RuntimeError('KWin did not report the pointer position')
+        if not self.sample[2]:
+            raise RuntimeError('KWin did not report any enabled screens')
+
+    def read(self, settle=0):
+        until = time.monotonic() + settle
+        while True:
+            while self.context.pending():
+                self.context.iteration(False)
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.005)
+        return self.sample
+
+    def close(self):
+        try:
+            if self.loaded:
+                self.kwin('/Scripting', SCRIPTING, 'unloadScript', '(s)', (self.name,))
+        finally:
+            if self.registration:
+                self.bus.unregister_object(self.registration)
+
+
+def ensure_uinput():
+    if not os.access(UINPUT, os.R_OK | os.W_OK):
+        raise RuntimeError(f'no read/write access to {UINPUT}; add yourself to the uinput group '
+                           '(udev rule GROUP="uinput", MODE="0660") and log in again')
+
+
+class _UInput(UInput):
+    # python-evdev looks for the new /dev/input/eventN by opening nodes, which the user usually
+    # can't read; it then polls ~2 s before giving up. KWin finds the device for us instead.
+    def _find_device(self, *args, **kwargs):
+        return None
+
+
+class AbsPointer:
+    """A temporary uinput absolute pointer, ready once KWin has added it."""
+
+    def __init__(self, bus, verbose=False):
+        self.bus = bus
+        caps = {
+            e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+            e.EV_ABS: [(e.ABS_X, AbsInfo(0, 0, MAX, 0, 0, 0)),
+                       (e.ABS_Y, AbsInfo(0, 0, MAX, 0, 0, 0))],
+        }
+        before = set(self.pointers())
+        self.ui = _UInput(caps, name=NAME, input_props=[e.INPUT_PROP_POINTER])
+        started, self.sysname = time.monotonic(), None
+        while self.sysname is None:
+            for new in set(self.pointers()) - before:
+                if self.device_name(new) == NAME:
+                    self.sysname = new
+                    break
+            else:
+                if time.monotonic() - started > 3:
+                    self.close()
+                    raise RuntimeError('KWin did not pick up the virtual pointer')
+                time.sleep(0.02)
+        if verbose:
+            print(f'virtual pointer {self.sysname} ready after {time.monotonic() - started:.2f}s',
+                  file=sys.stderr)
+
+    def pointers(self):
+        reply = self.bus.call_sync(KWIN, '/org/kde/KWin/InputDevice', 'org.kde.KWin.InputDeviceManager',
+                                   'ListPointers', None, None, Gio.DBusCallFlags.NONE, 2000, None)
+        return reply.unpack()[0]
+
+    def device_name(self, sysname):
+        try:
+            reply = self.bus.call_sync(KWIN, f'/org/kde/KWin/InputDevice/{sysname}',
+                                       'org.freedesktop.DBus.Properties', 'Get',
+                                       GLib.Variant('(ss)', ('org.kde.KWin.InputDevice', 'name')),
+                                       None, Gio.DBusCallFlags.NONE, 2000, None)
+            return reply.unpack()[0]
+        except GLib.Error:
+            return None
+
+    def write(self, ax, ay):
+        self.ui.write(e.EV_ABS, e.ABS_X, ax)
+        self.ui.write(e.EV_ABS, e.ABS_Y, ay)
+        self.ui.syn()
+
+    def click(self, button):
+        code = {'left': e.BTN_LEFT, 'right': e.BTN_RIGHT}[button]
+        self.ui.write(e.EV_KEY, code, 1)
+        self.ui.syn()
+        time.sleep(0.03)
+        self.ui.write(e.EV_KEY, code, 0)
+        self.ui.syn()
+        time.sleep(0.03)  # let KWin read the release before the device goes away
+
+    def close(self):
+        self.ui.close()
+
+
+def grid(value):
+    match = re.fullmatch(r'([1-9][0-9]{0,5})x([1-9][0-9]{0,5})', value)
+    if not match:
+        raise argparse.ArgumentTypeError('expected WIDTHxHEIGHT, e.g. 1920x1080')
+    return tuple(map(int, match.groups()))
+
+
+def screens(geometries):
+    # KScreen reports the active mode's exact pixel dimensions, unlike a
+    # calculation from KWin's rounded logical geometry and fractional scale.
+    cmd = ['/usr/bin/systemd-run', '--user', '--wait', '--pipe', '--collect', '--quiet',
+           '/usr/bin/kscreen-doctor', '-j']
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=8)
+    if result.returncode:
+        raise RuntimeError(f'KScreen could not read display modes: {result.stderr.strip()}')
+    active = []
+    for output in json.loads(result.stdout)['outputs']:
+        name = output['name']
+        # Virtual outputs can omit 'enabled'; KWin's screen list is authoritative.
+        if not (output.get('enabled') is not False and output['connected'] and name in geometries):
+            continue
+        mode = next((m for m in output['modes'] if m['id'] == output['currentModeId']), None)
+        if mode is None:
+            raise RuntimeError(f'KScreen did not report the active pixel mode for {name}')
+        size = (mode['size']['width'], mode['size']['height'])
+        if output['rotation'] in (2, 8):  # KScreen Left, Right (quarter turns)
+            size = size[::-1]
+        active.append((output['id'], name, geometries[name], size))
+    if not active or len(active) != len(geometries):
+        raise RuntimeError('KWin and KScreen did not report the same enabled screens; try again')
+    return sorted(active)
+
+
+def contains(rect, point):
+    x, y, w, h = rect
+    return x <= point[0] < x + w and y <= point[1] < y + h
+
+
+def target_point(point, rect, resolution):
+    x, y = point
+    left, top, width, height = rect
+    pw, ph = resolution
+    if not (0 <= x < pw and 0 <= y < ph):
+        raise ValueError(f'coordinates are outside {pw}x{ph}')
+    return (left + min(width - 1, round(x * width / pw)),
+            top + min(height - 1, round(y * height / ph)))
+
+
+def relative_point(start, delta, rect, resolution):
+    return (start[0] + round(delta[0] * rect[2] / resolution[0]),
+            start[1] + round(delta[1] * rect[3] / resolution[1]))
+
+
+def desktop(rectangles):
+    """Bounding box of all outputs: KWin maps an absolute pointer onto it."""
+    left = min(r[0] for r in rectangles)
+    top = min(r[1] for r in rectangles)
+    return (left, top, max(r[0] + r[2] for r in rectangles) - left,
+            max(r[1] + r[3] for r in rectangles) - top)
+
+
+def to_abs(value, origin, length):
+    """Logical desktop coordinate -> 0..MAX. Aim a quarter pixel in: KWin keeps a float
+    position, and the exact centre (x.5) can round either way."""
+    return max(0, min(MAX, round((value - origin + 0.25) * MAX / length)))
+
+
+def place(cursor, pointer, target, box, verbose):
+    left, top, width, height = box
+    ax, ay = to_abs(target[0], left, width), to_abs(target[1], top, height)
+    for writes in range(1, 7):
+        pointer.write(ax, ay)
+        seen = tuple(cursor.read(0.08)[:2])
+        if verbose:
+            print(f'abs ({ax}, {ay}) -> KWin {seen}, target {target}', file=sys.stderr)
+        if seen == target:
+            return writes
+        # Correct for a different mapping/rounding than assumed (half-pixel steps, so a
+        # 1 px miss can't overshoot to the other side).
+        ax = max(0, min(MAX, ax + round((target[0] - seen[0]) * MAX / width / 2)))
+        ay = max(0, min(MAX, ay + round((target[1] - seen[1]) * MAX / height / 2)))
+    raise RuntimeError(f'could not reach {target}; KWin reported {tuple(cursor.read()[:2])}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Move the KDE Wayland pointer with a virtual absolute pointer (uinput): '
+                                                 'no acceleration, no ydotool, no portal prompt.')
+    parser.add_argument('-x', type=int, help='target x or signed horizontal offset, in physical pixels by default')
+    parser.add_argument('-y', type=int, help='target y or signed vertical offset, in physical pixels by default')
+    parser.add_argument('-s', '--screen', help='absolute target screen name or ID (default: the screen under the pointer)')
+    units = parser.add_mutually_exclusive_group()
+    units.add_argument('--logical', action='store_true', help='interpret coordinates as KDE logical pixels')
+    units.add_argument('--size', type=grid, metavar='WIDTHxHEIGHT', help='override the detected pixel grid')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--absolute', action='store_true', help='move to a point measured from the screen top-left (default)')
+    mode.add_argument('--relative', action='store_true', help='move by signed offsets using the starting screen’s scale')
+    mode.add_argument('-l', '--list-screens', action='store_true', help='list enabled screens and their resolutions')
+    mode.add_argument('--get-location', action='store_true', help='report the pointer position without moving it')
+    mode.add_argument('--check', action='store_true', help='verify /dev/uinput and KWin (adds and removes the virtual pointer) without moving')
+    parser.add_argument('--click', choices=('left', 'right'),
+                        help='click this button after the verified move; without -x/-y, click where the pointer is')
+    parser.add_argument('--verbose', action='store_true', help='show the virtual device, each absolute write and the observed position')
+    args = parser.parse_args()
+    inspecting = args.check or args.list_screens or args.get_location
+    if inspecting and (args.x is not None or args.y is not None or args.size or args.screen or args.logical
+                       or args.click):
+        parser.error('--check, --list-screens and --get-location do not take coordinates, a screen or --click')
+    click_only = not inspecting and args.click and args.x is None and args.y is None
+    if click_only and (args.size or args.screen or args.logical or args.relative or args.absolute):
+        parser.error('--click without -x/-y clicks in place; it takes no screen, units or mode')
+    if not inspecting and not click_only:
+        if args.x is None or args.y is None:
+            parser.error('both -x and -y are required')
+        if args.relative and args.screen is not None:
+            parser.error('--screen is only for absolute moves')
+        if not args.relative and min(args.x, args.y) < 0:
+            parser.error('coordinates must be non-negative')
+        if not args.relative and args.size and (args.x >= args.size[0] or args.y >= args.size[1]):
+            parser.error('coordinates are outside the reference grid')
+    cursor = pointer = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='mouse-move-') as folder:
+            cursor = Cursor()
+            cursor.start(folder)
+            x, y, geometries = cursor.read()
+            outputs = screens({name: tuple(rect) for name, rect in geometries})
+            if args.list_screens:
+                for number, name, (left, top, width, height), (pw, ph) in outputs:
+                    print(f'{number}: {name}  {pw}x{ph} physical  {width}x{height} logical  origin ({left}, {top})')
+                return 0
+            if args.get_location:
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), None)
+                if output is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                number, name, (left, top, width, height), (pw, ph) = output
+                lx, ly = x - left, y - top
+                px, py = min(pw - 1, round(lx * pw / width)), min(ph - 1, round(ly * ph / height))
+                print(f'{number} ({name}): physical ({px}, {py}), logical ({lx}, {ly})')
+                return 0
+            if args.check:
+                ensure_uinput()
+                pointer = AbsPointer(cursor.bus, args.verbose)
+                info = ', '.join(f'{name} ({rect[2]}x{rect[3]} logical)' for _, name, rect, _ in outputs)
+                print(f'KWin cursor feedback and virtual absolute pointer ({pointer.sysname}) available: {info}.')
+                return 0
+            if click_only:
+                ensure_uinput()
+                pointer = AbsPointer(cursor.bus, args.verbose)
+                pointer.click(args.click)
+                x, y, _ = cursor.read()
+                output = next((o for o in outputs if contains(o[2], (x, y))), outputs[0])
+                print(f'{output[1]}: {args.click} click at ({x - output[2][0]}, {y - output[2][1]}) logical.')
+                return 0
+            x, y, _ = cursor.read()
+            current = next((o for o in outputs if contains(o[2], (x, y))), None)
+            delta = (args.x, args.y)
+            if args.relative:
+                if current is None:
+                    raise RuntimeError('the cursor is outside the detected screens; try again')
+                source = current[2]
+                ref = source[2:] if args.logical else (args.size or current[3])
+                target = relative_point((x, y), delta, source, ref)
+                output = next((o for o in outputs if contains(o[2], target)), None)
+                if output is None:
+                    parser.error('relative target is outside the enabled screens')
+                if args.verbose:
+                    print(f'Relative move from ({x}, {y}) to {target} logical desktop coordinates', file=sys.stderr)
+            else:
+                if args.screen is None:
+                    output = current or outputs[0]
+                else:
+                    output = next((o for o in outputs if args.screen in (str(o[0]), o[1])), None)
+                    if output is None:
+                        available = ', '.join(f'{o[0]} ({o[1]})' for o in outputs)
+                        parser.error(f'unknown screen {args.screen!r}; available: {available}')
+                _, name, rect, pixels = output
+                ref = rect[2:] if args.logical else (args.size or pixels)
+                try:
+                    target = target_point(delta, rect, ref)
+                except ValueError as exc:
+                    parser.error(f'{name}: {exc}')
+            _, name, rect, _ = output
+            left, top, _, _ = rect
+            ensure_uinput()
+            pointer = AbsPointer(cursor.bus, args.verbose)
+            writes = place(cursor, pointer, target, desktop([o[2] for o in outputs]), args.verbose)
+            clicked = ''
+            if args.click:
+                pointer.click(args.click)
+                clicked = f'; {args.click} click'
+            print(f'{name}: KWin verified pointer at ({target[0] - left}, {target[1] - top}) logical; '
+                  f'{writes} absolute write{"s" if writes > 1 else ""}{clicked}.')
+            return 0
+    except PermissionError as exc:
+        parser.exit(1, f'{parser.prog}: {exc}; check access to {UINPUT} (uinput group)\n')
+    except (GLib.Error, OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f'{parser.prog}: {exc}\n')
+    finally:
+        if pointer is not None:
+            pointer.close()
+        if cursor is not None:
+            try:
+                cursor.close()
+            except GLib.Error as exc:
+                print(f'{parser.prog}: could not unload KWin probe: {exc}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -2,7 +2,7 @@
 usage() {
     local cmd=${0##*/}
     printf '%s\n' \
-        "usage: $cmd [-h] [--time-format {12,24}]" \
+        "usage: $cmd [-h] [--time-format {12,24}] [--distance PX]" \
         '                    [--hours N] [--minutes N] [--seconds N]' \
         "       or: $cmd --until TIME [--date YYYY/MM/DD] [--time-format {12,24}]" \
         '' \
@@ -16,6 +16,7 @@ usage() {
         '  --until TIME         stop at a local time, e.g. 5:25pm or 17:25' \
         '  --date YYYY/MM/DD    calendar date for --until (default: today)' \
         '  --time-format=12|24  display the end time in 12-hour or 24-hour format (default: 12)' \
+        '  --distance PX        size of each jiggle, 1-200 (default: 12; moves diagonally and back)' \
         '' \
         'N must be a positive integer of up to 9 digits. Durations add together.' \
         'Use --until instead of duration options. A past cutoff is rejected.' \
@@ -58,13 +59,14 @@ DURATION_SECONDS=0
 UNTIL=''
 UNTIL_DATE=''
 TIME_FORMAT=12
+DISTANCE=12
 while (( $# > 0 )); do
     case "$1" in
         -h|--help) usage; exit 0 ;;
         --hours)   multiplier=3600 ;;
         --minutes) multiplier=60 ;;
         --seconds) multiplier=1 ;;
-        --until|--until=*|--date|--date=*|--time-format|--time-format=*)
+        --until|--until=*|--date|--date=*|--time-format|--time-format=*|--distance|--distance=*)
             option=${1%%=*}
             if [[ $1 == *=* ]]; then
                 value=${1#*=}
@@ -81,6 +83,10 @@ while (( $# > 0 )); do
                 --time-format)
                     [[ $value == 12 || $value == 24 ]] || error '--time-format must be 12 or 24'
                     TIME_FORMAT=$value ;;
+                --distance)
+                    [[ $value =~ ^[1-9][0-9]{0,2}$ ]] && (( value <= 200 )) ||
+                        error '--distance must be a whole number from 1 to 200'
+                    DISTANCE=$value ;;
             esac
             continue ;;
         *) printf 'Error: unknown option: %s\n' "$1" >&2; usage >&2; exit 1 ;;
@@ -168,9 +174,9 @@ while true; do
     if [[ -n $UNTIL ]] && (( EPOCHSECONDS >= DEADLINE )); then
         break
     fi
-    ydotool mousemove -- 2 0 || exit 1
+    ydotool mousemove -- "$DISTANCE" "$DISTANCE" || exit 1
     sleep 1
-    ydotool mousemove -- -2 0 || exit 1
+    ydotool mousemove -- "-$DISTANCE" "-$DISTANCE" || exit 1
     ELAPSED=$((SECONDS - START_TIME))
     TIME_LEFT=''
     if (( DURATION_SECONDS > 0 )); then
