@@ -15,12 +15,12 @@ WAN matching is a location hint, not authentication.
 
 | File | Installed to |
 |---|---|
-| `tailscale-prefer-local-routes` (Python) | `/usr/local/sbin/tailscale-prefer-local-routes` |
+| `tailscale-prefer-local-routes` (Python) | `/etc/tailscale/tailscale-prefer-local-routes` |
 | `tailscale-prefer-local-routes.service` / `.timer` (every 30 s) | `/etc/systemd/system/` |
 | `90-tailscale-prefer-local-routes` (runs the service on up / dhcp4-change / connectivity-change) | `/etc/NetworkManager/dispatcher.d/` |
 
-Commands: `tailscale-prefer-local-routes check` (dry run, works without root; uses advertised routes when
-accept-routes is off), `sudo tailscale-prefer-local-routes cleanup` (remove the rule).
+Commands: `/etc/tailscale/tailscale-prefer-local-routes check` (dry run, works without root; uses advertised routes when
+accept-routes is off), `sudo /etc/tailscale/tailscale-prefer-local-routes cleanup` (remove the rule).
 Logs only on changes: `journalctl -t tailscale-prefer-local-routes`. Re-checks WAN/DDNS at most every 5 min
 while the rule is in place (state in `/run/tailscale-prefer-local-routes.json`).
 
