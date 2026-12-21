@@ -49,18 +49,19 @@ sudo ln -sf ~/dotfiles/keyd.conf /etc/keyd/default.conf
 # For user systemd scripts that we want always on
 loginctl enable-linger $USER
 
-# Setup tailscale prefer local routes when overlapping fix
-# TODO
+# Tailscale: prefer the home LAN over OPNsense's advertised subnet route when at home
+# (WAN IP must match the Dynu DDNS record; see tailscale-prefer-local-routes/README.md)
 echo "Setting up tailscale prefer local routes systemd service.."
-sudo mkdir -p /etc/tailscale
-sudo cp ~/dotfiles/tailscale-prefer-local-routes/90-tailscale-prefer-local-routes /etc/NetworkManager/dispatcher.d/90-tailscale-prefer-local-routes 
-sudo cp ~/dotfiles/tailscale-prefer-local-routes/tailscale-prefer-local-routes.sh /etc/tailscale/tailscale-prefer-local-routes.sh
-sudo cp ~/dotfiles/tailscale-prefer-local-routes/tailscale-prefer-local-routes.service /etc/systemd/system/tailscale-prefer-local-routes.service
-sudo cp ~/dotfiles/tailscale-prefer-local-routes/tailscale-prefer-local-routes.timer /etc/systemd/system/tailscale-prefer-local-routes.timer
-sudo cp ~/dotfiles/tailscale-prefer-local-routes/tailscale-prefer-local-routes.timer /etc/systemd/system/tailscale-prefer-local-routes.timer
+TSPL=~/dotfiles/tailscale-prefer-local-routes
+sudo install -m 0755 "$TSPL/tailscale-prefer-local-routes" /usr/local/sbin/tailscale-prefer-local-routes
+sudo install -m 0755 "$TSPL/90-tailscale-prefer-local-routes" /etc/NetworkManager/dispatcher.d/90-tailscale-prefer-local-routes
+sudo install -m 0644 "$TSPL/tailscale-prefer-local-routes.service" /etc/systemd/system/tailscale-prefer-local-routes.service
+sudo install -m 0644 "$TSPL/tailscale-prefer-local-routes.timer" /etc/systemd/system/tailscale-prefer-local-routes.timer
+sudo rm -f /etc/tailscale/tailscale-prefer-local-routes.sh   # old curl-based version
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now tailscale-prefer-local-routes.service
+sudo systemctl enable --now tailscale-prefer-local-routes.timer
+sudo tailscale set --accept-routes
 
 # Now stow is safe to run
 cd ~/dotfiles || exit

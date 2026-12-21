@@ -1,0 +1,149 @@
+#!/usr/bin/python3
+"""tailscale-prefer-local-routes: when fedoray is on the HOME LAN, send traffic for the home subnet(s) that
+Tailscale also routes (OPNsense advertises 192.168.22.0/23) straight out the local interface instead of through
+the tunnel.
+
+"Home" = BOTH of these, checked outside the tunnel on the interface that holds the LAN address:
+  1. a local interface has an address inside a subnet route that is in Tailscale's table 52, and
+  2. our public WAN IP (Cloudflare /cdn-cgi/trace, bound to that interface) equals the A record of the Dynu DDNS
+     name that OPNsense keeps current (resolved with DNS-over-HTTPS straight at 1.1.1.1, so no local/tailnet DNS
+     override can answer for it).
+Anything failing or ambiguous -> remove the override (traffic goes through Tailscale, which still works at home).
+WAN matching is a location hint, not authentication.
+
+Override = `ip rule add pref 100 to <subnet> lookup main` (ahead of Tailscale's `lookup 52` at pref 5270).
+
+usage: tailscale-prefer-local-routes [reconcile|cleanup|check]
+  check = print the decision without touching rules (works as a normal user; uses the advertised routes when
+          accept-routes is off).
+"""
+import ipaddress, json, os, subprocess, sys, time, urllib.parse
+
+DDNS_HOST = "jj9uh8h4zu2kw335csue44j.ddnsfree.com"
+RULE_PREF = 100
+STATE = "/run/tailscale-prefer-local-routes.json"
+REVERIFY_S = 300          # with the override in place, re-check WAN/DDNS at most every 5 min (or when inputs change)
+SKIP_IFACES = ("lo", "tailscale", "docker", "br-", "veth", "virbr", "podman")
+
+
+def sh(*a, check=False):
+    r = subprocess.run(a, capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"{' '.join(a)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def log(msg):
+    print(msg, file=sys.stderr)
+    subprocess.run(["logger", "-t", "tailscale-prefer-local-routes", msg])
+
+
+def current_rules():
+    return {r["dst"] + ("/" + str(r["dstlen"]) if "dstlen" in r else "")
+            for r in json.loads(sh("ip", "-j", "-4", "rule", "show", "pref", str(RULE_PREF)) or "[]") if "dst" in r}
+
+
+def set_rules(want, dry):
+    have = current_rules()
+    if dry:
+        return have != set(want)
+    while sh("ip", "-4", "rule", "show", "pref", str(RULE_PREF)).strip() and have != set(want):
+        sh("ip", "-4", "rule", "del", "pref", str(RULE_PREF))
+        have = current_rules()
+    for s in sorted(set(want) - current_rules()):
+        sh("ip", "-4", "rule", "add", "pref", str(RULE_PREF), "to", s, "lookup", "main", check=True)
+    return have != set(want)
+
+
+def curl(url, iface, accept=None):
+    a = ["curl", "-4", "-s", "--max-time", "4", "--interface", iface]
+    if accept:
+        a += ["-H", f"accept: {accept}"]
+    r = subprocess.run(a + [url], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def wan_ip(iface):
+    out = curl("https://1.1.1.1/cdn-cgi/trace", iface) or ""
+    return next((l[3:].strip() for l in out.splitlines() if l.startswith("ip=")), None)
+
+
+def ddns_ip(iface):
+    out = curl("https://1.1.1.1/dns-query?" + urllib.parse.urlencode({"name": DDNS_HOST, "type": "A"}), iface,
+               "application/dns-json")
+    try:
+        ans = [a["data"] for a in json.loads(out)["Answer"] if a.get("type") == 1]
+    except Exception:
+        return None
+    return ans[0] if len(ans) == 1 else None          # several A records = ambiguous
+
+
+def main():
+    mode = (sys.argv[1:] or ["reconcile"])[0]
+    if mode not in ("reconcile", "cleanup", "check"):
+        sys.exit(f"usage: {sys.argv[0]} [reconcile|cleanup|check]")
+    dry = mode == "check"
+    try:
+        state = json.load(open(STATE))
+    except Exception:
+        state = {}
+
+    def finish(want, why, key=None):
+        changed = set_rules(want, dry)
+        if dry:
+            print(f"decision: {'override ' + ', '.join(want) if want else 'no override'} ({why})"
+                  + (" [would change rules]" if changed else ""))
+            return
+        if changed or state.get("why") != why:
+            log(("Preferring local route for " + ", ".join(want) if want else "No local override") + f": {why}")
+        json.dump({"why": why, "key": key, "verified": time.time() if want else 0}, open(STATE, "w"))
+
+    if mode == "cleanup":
+        return finish([], "cleanup requested")
+
+    try:
+        ts = json.loads(sh("tailscale", "status", "--json"))
+    except Exception:
+        ts = {}
+    if ts.get("BackendState") != "Running":
+        return finish([], "Tailscale not running")
+
+    subnets = [r["dst"] for r in json.loads(sh("ip", "-j", "-4", "route", "show", "table", "52") or "[]")
+               if "/" in r.get("dst", "") and r["dst"] != "default"]
+    if dry and not subnets:                            # accept-routes off: test against what peers advertise
+        subnets = sorted({p for peer in (ts.get("Peer") or {}).values() for p in (peer.get("PrimaryRoutes") or [])
+                          if ":" not in p and p != "0.0.0.0/0"})
+        print(f"(check) table 52 has no subnet routes; using advertised routes {subnets}")
+    nets = [ipaddress.ip_network(s, strict=False) for s in subnets]
+    if not nets:
+        return finish([], "Tailscale has no subnet routes (accept-routes off?)")
+
+    # local, non-tunnel interfaces whose address lies inside one of those subnets
+    hits = {}
+    for link in json.loads(sh("ip", "-j", "-4", "addr", "show", "up") or "[]"):
+        dev = link["ifname"]
+        if dev.startswith(SKIP_IFACES):
+            continue
+        for a in link.get("addr_info", []):
+            ip = ipaddress.ip_address(a["local"])
+            for n in nets:
+                if ip in n:
+                    hits.setdefault(str(n), []).append(dev)
+    if not hits:
+        return finish([], "no local interface is inside a Tailscale-routed subnet")
+
+    key = json.dumps(sorted((k, sorted(v)) for k, v in hits.items()))
+    if (not dry and state.get("key") == key and current_rules() == set(hits)
+            and time.time() - state.get("verified", 0) < REVERIFY_S):
+        return                                         # nothing changed and verified recently
+
+    for dev in sorted({d for v in hits.values() for d in v}):
+        wan, dns = wan_ip(dev), ddns_ip(dev)
+        if wan and dns and wan == dns:
+            return finish(sorted(hits), f"WAN {wan} via {dev} matches {DDNS_HOST}", key)
+        last = f"WAN {wan or '?'} via {dev} vs DDNS {dns or '?'}"
+    return finish([], f"not home ({last})")
+
+
+if __name__ == "__main__":
+    main()

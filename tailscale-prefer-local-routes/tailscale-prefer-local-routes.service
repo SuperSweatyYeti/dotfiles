@@ -1,11 +1,8 @@
 [Unit]
-Description=Prefer locally connected routes over Tailscale routes when on trusted LAN
+Description=Prefer the home LAN over Tailscale subnet routes when WAN IP matches the home DDNS record
 After=network-online.target tailscaled.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/etc/tailscale/tailscale-prefer-local-routes.sh reconcile
-
-[Install]
-WantedBy=multi-user.target
+ExecStart=/usr/local/sbin/tailscale-prefer-local-routes reconcile
