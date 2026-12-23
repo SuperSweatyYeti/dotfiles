@@ -53,11 +53,12 @@ loginctl enable-linger $USER
 # (WAN IP must match the Dynu DDNS record; see tailscale-prefer-local-routes/README.md)
 echo "Setting up tailscale prefer local routes systemd service.."
 TSPL=~/dotfiles/tailscale-prefer-local-routes
-sudo install -m 0755 "$TSPL/tailscale-prefer-local-routes" /usr/local/sbin/tailscale-prefer-local-routes
+sudo mkdir -p /etc/tailscale
+sudo install -m 0755 "$TSPL/tailscale-prefer-local-routes" /etc/tailscale/tailscale-prefer-local-routes
 sudo install -m 0755 "$TSPL/90-tailscale-prefer-local-routes" /etc/NetworkManager/dispatcher.d/90-tailscale-prefer-local-routes
 sudo install -m 0644 "$TSPL/tailscale-prefer-local-routes.service" /etc/systemd/system/tailscale-prefer-local-routes.service
 sudo install -m 0644 "$TSPL/tailscale-prefer-local-routes.timer" /etc/systemd/system/tailscale-prefer-local-routes.timer
-sudo rm -f /etc/tailscale/tailscale-prefer-local-routes.sh   # old curl-based version
+sudo rm -f /etc/tailscale/tailscale-prefer-local-routes.sh /usr/local/sbin/tailscale-prefer-local-routes   # older versions
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now tailscale-prefer-local-routes.timer

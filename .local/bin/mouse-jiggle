@@ -16,7 +16,7 @@ usage() {
         '  --until TIME         stop at a local time, e.g. 5:25pm or 17:25' \
         '  --date YYYY/MM/DD    calendar date for --until (default: today)' \
         '  --time-format=12|24  display the end time in 12-hour or 24-hour format (default: 12)' \
-        '  --distance PX        size of each jiggle, 1-200 (default: 12; moves diagonally and back)' \
+        '  --distance PX        size of each jiggle, 1-200 (default: 6; moves diagonally and back)' \
         '' \
         'N must be a positive integer of up to 9 digits. Durations add together.' \
         'Use --until instead of duration options. A past cutoff is rejected.' \
@@ -59,7 +59,7 @@ DURATION_SECONDS=0
 UNTIL=''
 UNTIL_DATE=''
 TIME_FORMAT=12
-DISTANCE=12
+DISTANCE=6
 while (( $# > 0 )); do
     case "$1" in
         -h|--help) usage; exit 0 ;;

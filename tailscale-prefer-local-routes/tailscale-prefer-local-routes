@@ -11,6 +11,10 @@ the tunnel.
 Anything failing or ambiguous -> remove the override (traffic goes through Tailscale, which still works at home).
 WAN matching is a location hint, not authentication.
 
+Logging (journalctl -u tailscale-prefer-local-routes): "override ACTIVATED" when the rule is added, "override active"
+each time the WAN/DDNS match is re-verified (every ~5 min while home), "override REMOVED" when it is taken away, and
+"No local override: <reason>" when the reason for not overriding changes.
+
 Override = `ip rule add pref 100 to <subnet> lookup main` (ahead of Tailscale's `lookup 52` at pref 5270).
 
 usage: tailscale-prefer-local-routes [reconcile|cleanup|check]
@@ -34,8 +38,9 @@ def sh(*a, check=False):
 
 
 def log(msg):
-    print(msg, file=sys.stderr)
-    subprocess.run(["logger", "-t", "tailscale-prefer-local-routes", msg])
+    print(msg, file=sys.stderr, flush=True)       # under systemd, stderr goes to the journal for this unit
+    if "INVOCATION_ID" not in os.environ:          # run by hand / NM dispatcher: also send to syslog
+        subprocess.run(["logger", "-t", "tailscale-prefer-local-routes", msg])
 
 
 def current_rules():
@@ -89,13 +94,22 @@ def main():
         state = {}
 
     def finish(want, why, key=None):
-        changed = set_rules(want, dry)
+        before = current_rules()
+        set_rules(want, dry)
+        changed = before != set(want)
         if dry:
             print(f"decision: {'override ' + ', '.join(want) if want else 'no override'} ({why})"
                   + (" [would change rules]" if changed else ""))
             return
-        if changed or state.get("why") != why:
-            log(("Preferring local route for " + ", ".join(want) if want else "No local override") + f": {why}")
+        subs = ", ".join(want)
+        if want and changed:
+            log(f"Match, override ACTIVATED: {subs} now via local LAN ({why})")
+        elif want:                                     # re-verified (at most every REVERIFY_S) and still home
+            log(f"Match, override active: {subs} via local LAN ({why})")
+        elif changed:
+            log(f"Override REMOVED, {', '.join(sorted(before)) or 'subnets'} back via Tailscale ({why})")
+        elif state.get("why") != why:
+            log(f"No local override: {why}")
         json.dump({"why": why, "key": key, "verified": time.time() if want else 0}, open(STATE, "w"))
 
     if mode == "cleanup":
